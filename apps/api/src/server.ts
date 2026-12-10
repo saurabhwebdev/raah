@@ -28,6 +28,14 @@ const api =
           if (env.NODE_ENV !== 'development') throw new Error('no email provider configured');
           console.log(`[dev] sign-in code for ${email}: ${otp}`);
         },
+        // Real SMS provider plugs in here behind SmsProvider (build pack 06). Fail closed outside development.
+        smsProvider: {
+          send: async (to, body) => {
+            if (env.NODE_ENV !== 'development') throw new Error('no SMS provider configured');
+            console.log(`[dev] sms to ${to}: ${body}`);
+            return { id: `dev-${Date.now()}` };
+          },
+        },
       })
     : null;
 

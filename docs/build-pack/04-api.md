@@ -27,6 +27,21 @@ Base path `/api/v1`. JSON only. All ids are uuids; responses also include the re
   deactivation applies at once. The route then runs in `withTenant(company_id)` (RLS).
 - Cross-company lookups use `app.user_memberships(user_id)` (SECURITY DEFINER), called only with the session's user id.
 
+### Driver phone login (F-06)
+
+- `POST /api/auth/phone-number/send-otp { phoneNumber }` and `POST /api/auth/phone-number/verify { phoneNumber, code }`
+  (E.164, e.g. `+919800000001`). `verify` returns `{ token, user }` and the header `set-auth-token`; the driver app
+  keeps that bearer token and sends `Authorization: Bearer <token>` to `/api/v1/*`.
+- Only numbers of an **active driver** may request or verify an OTP; any other number gets 400 and no SMS is sent, and
+  no user is ever created by OTP alone (`app.driver_phone_allowed`). The code is sent through the `SmsProvider`
+  interface (build pack 06); the real provider plugs in at `createApi({ smsProvider })`.
+- First successful verify (`app.link_driver_user`): `drivers.user_id` is set to the user, an active `driver`
+  membership is created in the driver's company (an existing membership is left alone) and a `driver.user_linked`
+  event is written. Later logins reuse the same user. A number used by drivers in several companies links all of them.
+- Limits: 6-digit code valid 5 minutes; 5 wrong codes lock the code (the correct one is refused afterwards);
+  sends are limited per number to 5 per minute and 20 per hour (429). The send log is in memory, so with several
+  API instances it must move to the database.
+
 - API keys: shown once, stored as sha256, prefix visible (`rk_live_ab12`). Scopes: `orders:write`,
   `orders:read`, `outlets:write`, `outlets:read`, `trips:read`, `payments:read`, `webhooks:manage`.
 - **Test mode** (`rk_test_`): writes go to the same tables flagged `custom.test = true` and are excluded from
