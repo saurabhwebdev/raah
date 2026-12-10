@@ -192,8 +192,8 @@ describe('F-06 driver phone OTP', () => {
     const r = await sendOtp(PHONE_A);
     expect(r.res.status).toBe(200);
     expect(sms.length).toBe(before + 1);
-    expect(sms[sms.length - 1].to).toBe(PHONE_A);
-    expect(sms[sms.length - 1].body).toMatch(/\b\d{4,8}\b/);
+    expect(sms[sms.length - 1]?.to).toBe(PHONE_A);
+    expect(sms[sms.length - 1]?.body).toMatch(/\b\d{4,8}\b/);
   });
 
   it('rejects an unknown number: no SMS, no user created', async () => {
