@@ -41,6 +41,9 @@ const loginPw = `pw${process.pid}${Date.now()}`;
 // CREATEROLE (CI's admin has it). Without it the suite FAILS (it is the tenant-leak security gate); the only
 // way to skip is the explicit opt-out RAAH_SKIP_TENANCY_DB_TESTS=1, which CI must never set.
 let loginUrl = '';
+// Better Auth's identity (F-04b): a LOGIN role that is only a member of raah_auth.
+const authLoginRole = `raah_authlogin_f04b_${process.pid}`;
+let authLoginUrl = '';
 {
   const c = new pg.Client({ connectionString: admin });
   await c.connect();
@@ -51,6 +54,12 @@ let loginUrl = '';
     lu.username = loginRole;
     lu.password = loginPw;
     loginUrl = lu.toString();
+    await c.query(`DROP ROLE IF EXISTS ${authLoginRole}`);
+    await c.query(`CREATE ROLE ${authLoginRole} LOGIN PASSWORD '${loginPw}'`);
+    const au = new URL(dbUrl);
+    au.username = authLoginRole;
+    au.password = loginPw;
+    authLoginUrl = au.toString();
   } catch (e) {
     if (process.env.RAAH_SKIP_TENANCY_DB_TESTS !== '1') {
       throw new Error(
@@ -104,6 +113,7 @@ beforeAll(async () => {
   // the app's identity: a LOGIN role that owns nothing and is only a member of raah_app
   if (!loginUrl) return;
   await su.query(`GRANT raah_app TO ${loginRole}`);
+  await su.query(`GRANT raah_auth TO ${authLoginRole}`);
   pool = tenancy.createTenantPool(loginUrl);
   raw = new pg.Pool({ connectionString: loginUrl, options: '-c role=raah_app' });
 });
@@ -116,6 +126,7 @@ afterAll(async () => {
   await c.connect();
   await c.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
   if (loginUrl) await c.query(`DROP ROLE IF EXISTS ${loginRole}`);
+  if (authLoginUrl) await c.query(`DROP ROLE IF EXISTS ${authLoginRole}`);
   await c.end();
 });
 
@@ -579,14 +590,19 @@ describeL('raah_app has no access to auth.*', () => {
 });
 
 describeL('the Better Auth role (raah_auth)', () => {
-  // run a callback as raah_auth in a rolled-back transaction on a superuser connection
+  // run a callback as raah_auth in a rolled-back transaction, through Better Auth's own login role (a member of
+  // raah_auth only). Not via the admin connection: a non-superuser CREATEROLE admin cannot SET ROLE to roles it
+  // created on PG16 (no SET option), and the login role is how Better Auth really connects.
   const asAuth = async <T>(fn: (c: pg.Client) => Promise<T>): Promise<T> => {
-    await su.query('BEGIN');
+    const c = new pg.Client({ connectionString: authLoginUrl });
+    await c.connect();
     try {
-      await su.query('SET LOCAL ROLE raah_auth');
-      return await fn(su);
+      await c.query('BEGIN');
+      await c.query('SET LOCAL ROLE raah_auth');
+      return await fn(c);
     } finally {
-      await su.query('ROLLBACK');
+      await c.query('ROLLBACK').catch(() => undefined);
+      await c.end();
     }
   };
 
