@@ -47,7 +47,6 @@ const system = { type: 'system', role: 'system' } as const;
 
 let su: pg.Client;
 let pool: TenantPool;
-const orders: Record<string, string> = {};
 
 // A fake pg-boss: records each send as a row written THROUGH the caller's transaction, so a rollback
 // must remove it (which is exactly what "queued in the same tx" means).
@@ -226,7 +225,7 @@ describe('transition: invalid transitions -> 409 invalid_transition', () => {
 describe('transition: configuration, not code', () => {
   it('honours a company-specific transition, and only for that company', async () => {
     await su.query(
-      `INSERT INTO status_definitions (company_id, entity, code, label_en, is_terminal, sort_order)
+      `INSERT INTO status_definitions (company_id, entity, code, label_en, is_terminal, sort)
        VALUES ($1, 'order', 'on_hold', 'On hold', false, 5)`,
       [A],
     );
