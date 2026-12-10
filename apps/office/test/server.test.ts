@@ -42,7 +42,7 @@ describe('event server', () => {
     });
     expect(r.statusCode).toBe(200);
     const a = state().agents['devops'];
-    expect(a.status).toBe('coding');
+    expect(a.status).toBe('working');
     expect(a.ticket).toBe('F-01');
   });
   it('protects the page and API, and sets a cookie from ?token=', async () => {

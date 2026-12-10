@@ -246,7 +246,7 @@ def run_agent(role: str, prompt: str, cwd: Path, t: dict, branch: str, phase: st
     while True:
         wait_while_stopped(t["id"])
         log(f"{phase}: {role} starting", t["id"])
-        office_event(role, f"{phase} {t['id']}", t["id"], branch)
+        office_event(role, f"{phase} {t['id']}", t["id"], branch, phase=phase, **({"pr": t["pr"]} if t.get("pr") else {}))
         cmd = ["claude", "-p", "--agent", role, "--permission-mode", "auto", "--settings", str(RUNNER_SETTINGS),
                "--output-format", "json", prompt]
         try:
@@ -266,14 +266,14 @@ def run_agent(role: str, prompt: str, cwd: Path, t: dict, branch: str, phase: st
         is_error = res.get("is_error") or p.returncode != 0
         if is_error and LIMIT_RE.search(text + err):
             log(f"{phase}: usage/rate limit hit, sleeping {backoff // 60} min", t["id"])
-            office_event(role, f"Paused: usage limit ({backoff // 60} min)", t["id"], branch, waiting=True)
+            office_event(role, f"Paused: usage limit ({backoff // 60} min)", t["id"], branch)
             time.sleep(backoff)
             backoff = min(backoff * 2, 3600)
             continue
         if is_error:
             raise RuntimeError(f"{phase}: {role} error: {text[:400]} {err[-300:]}")
         log(f"{phase}: {role} finished (turns={res.get('num_turns')}, list-cost=${cost})", t["id"])
-        office_event(role, f"Finished {phase} {t['id']}", t["id"], branch, cost_usd=cost)
+        office_event(role, f"Finished {phase} {t['id']}", t["id"], branch, cost_usd=cost, phase=phase)
         esc = re.search(r"ESCALATE:\s*#?(\d+)", text)
         if esc:
             raise Escalated(esc.group(1))
@@ -404,6 +404,7 @@ def review_comments(pr_number: int, since_ts: str) -> list[str]:
 
 def block(t: dict, reason: str) -> None:
     log(f"BLOCKED: {reason}", t["id"])
+    office_event(t["owner"], reason, t["id"], stage="blocked", waiting=True)
     try:
         gh_api(f"repos/{REPO}/issues/{t['number']}/labels", "POST", {"labels": ["blocked"]})
         gh_api(f"repos/{REPO}/issues/{t['number']}/comments", "POST", {"body": f"Agent runner: blocked. {reason}"})
@@ -437,7 +438,8 @@ Update docs/build-pack if behaviour changed. Commit. End with "RESULT: done" and
         push(wt, branch)
         pr = open_pr(t, branch)
         log(f"PR #{pr['number']} {pr['html_url']}", t["id"])
-        office_event(t["owner"], f"Opened PR #{pr['number']}", t["id"], branch, handoffTo="review")
+        t["pr"] = pr["number"]
+        office_event(t["owner"], f"Opened PR #{pr['number']}", t["id"], branch, pr=pr["number"], stage="review")
 
         # 3. two independent reviews (+ fix rounds)
         for rnd in range(1, REVIEW_ROUNDS + 2):
@@ -454,6 +456,8 @@ Do NOT edit files, commit or push. Post your review as one PR comment:
 Request changes only for real problems (correctness, missing tests, security/tenancy, build-pack violations), not style taste.
 End your reply with exactly one line: "VERDICT: APPROVE" or "VERDICT: CHANGES".""", wt, t, branch, f"review{rnd}")
                 verdicts[reviewer] = "APPROVE" if re.search(r"VERDICT:\s*APPROVE", text) else "CHANGES"
+                office_event(reviewer, "Reviewer verdict", t["id"], branch, pr=pr["number"], stage="review",
+                             verdict="approve" if verdicts[reviewer] == "APPROVE" else "changes")
             log(f"review round {rnd}: {verdicts}", t["id"])
             if all(v == "APPROVE" for v in verdicts.values()):
                 break
@@ -474,6 +478,7 @@ End with "RESULT: done".""", wt, t, branch, f"fix-review{rnd}")
         for _ in range(5):
             sync_with_main(t, wt, branch)
             push(wt, branch)
+            office_event(t["owner"], "Waiting for checks", t["id"], branch, pr=pr["number"], stage="checks")
             green, failures = wait_ci(pr["number"], t)
             if not green:
                 if ci_fixes >= CI_FIX_ROUNDS:
@@ -488,7 +493,7 @@ Commit. End with "RESULT: done".""", wt, t, branch, f"fix-ci{ci_fixes}")
                 continue
             # 5. merge
             wait_while_stopped(t["id"])
-            office_event("release-guardian", f"Merging PR #{pr['number']}", t["id"], branch, handoffTo="server")
+            office_event("release-guardian", f"Merging PR #{pr['number']}", t["id"], branch, pr=pr["number"])
             try:
                 gh_api(f"repos/{REPO}/pulls/{pr['number']}/merge", "PUT",
                        {"merge_method": "squash", "commit_title": f"{t['id']}: {t['title']} (#{pr['number']})"})
@@ -504,7 +509,7 @@ Commit. End with "RESULT: done".""", wt, t, branch, f"fix-ci{ci_fixes}")
         except Exception:
             pass
         log(f"MERGED PR #{pr['number']}", t["id"])
-        office_event("release-guardian", f"Merged PR #{pr['number']}", t["id"], branch)
+        office_event("release-guardian", f"Merged PR #{pr['number']}", t["id"], branch, pr=pr["number"], stage="merged")
         cleanup(wt, branch)
         return "merged"
     except Escalated as e:
@@ -528,7 +533,7 @@ def worker(t: dict) -> None:
     except Exception as e:
         result = "failed"
         log(f"FAILED: {e}", t["id"])
-        office_event(t["owner"], f"Runner error on {t['id']}", t["id"], waiting=True)
+        office_event(t["owner"], f"Runner error on {t['id']}", t["id"])
     entry = load_state()["tickets"].get(t["id"], {})
     failures = entry.get("failures", 0) + (1 if result == "failed" else 0)
     update_state(t["id"], status=result, ended=now(), failures=failures)

@@ -45,7 +45,7 @@ services:
     mem_limit: 4g
 
   office:
-    # Agent Office: live pixel-art view of the agent team (apps/office). Open with /?token=$OFFICE_TOKEN
+    # Agent Office: command centre for the agent team (apps/office). Open with /?token=$OFFICE_TOKEN
     build:
       context: .
       dockerfile: apps/office/Dockerfile

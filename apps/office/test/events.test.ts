@@ -63,12 +63,26 @@ describe('runner events', () => {
         hook_event_name: 'RunnerPhase',
         agent_type: 'devops',
         raah_summary: 'Opened PR #40',
-        raah_data: { cost_usd: 1.25, handoffTo: 'review', other: 'x' },
+        raah_data: {
+          cost_usd: 1.25,
+          stage: 'review',
+          phase: 'review2',
+          pr: 37,
+          verdict: 'approve',
+          other: 'x',
+          stage2: 1,
+        },
       },
       { branch: 'feat/F-01-repo' },
     );
     expect(ev.summary).toBe('Opened PR #40');
-    expect(ev.data).toEqual({ cost_usd: 1.25, handoffTo: 'review' });
+    expect(ev.data).toEqual({
+      cost_usd: 1.25,
+      stage: 'review',
+      phase: 'review2',
+      pr: 37,
+      verdict: 'approve',
+    });
     expect(ev.ticket).toBe('F-01');
   });
 });

@@ -3,36 +3,93 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Raah HQ · Agent Office</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/office.css" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Raah HQ · Command centre</title>
+    <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
-    <header id="bar">
+    <header class="top">
       <div class="brand">
-        <span id="live" class="live"></span><span>Raah HQ · Agent Office</span
-        ><span id="mode" class="chip demo" hidden>DEMO</span>
+        <span class="mark" aria-hidden="true">R</span>
+        <div class="brand-text">
+          <h1>Raah HQ</h1>
+          <span class="sub">Agent command centre</span>
+        </div>
+        <span id="live" class="live" title="Live"
+          ><span class="live-dot"></span><span id="live-text">Live</span></span
+        >
+        <span id="demo-badge" class="demo-badge" hidden>Demo data</span>
       </div>
-      <div class="chips">
-        <a id="chip-ci" class="chip" target="_blank" rel="noopener">CI …</a>
-        <span id="chip-tests" class="chip">Tests …</span>
-        <a id="chip-prs" class="chip" target="_blank" rel="noopener">PRs …</a>
-        <span id="chip-spend" class="chip">Spend …</span>
-        <span id="chip-clock" class="chip">--:--</span>
-        <label class="chip toggle"><input type="checkbox" id="demo-toggle" /> Demo</label>
+      <div class="top-right">
+        <label class="switch" title="Replay a scripted day (not real activity)">
+          <input type="checkbox" id="demo-toggle" />
+          <span class="track"><span class="thumb"></span></span>
+          <span class="switch-label">Demo</span>
+        </label>
+        <div class="clock"><span id="clock">--:--</span><span class="tz">IST</span></div>
       </div>
     </header>
-    <main>
-      <div id="stage">
-        <canvas id="office" width="1280" height="720"></canvas>
-        <div id="conn" class="conn" hidden>Reconnecting…</div>
+
+    <section class="kpis" aria-label="Summary">
+      <button class="kpi" id="kpi-needs" type="button">
+        <span class="kpi-label">Needs you</span>
+        <span class="kpi-value" id="needs-value">0</span>
+        <span class="kpi-sub" id="needs-sub">Nothing is waiting for you</span>
+      </button>
+      <a class="kpi" id="kpi-build" target="_blank" rel="noopener">
+        <span class="kpi-label">Build health</span>
+        <span class="kpi-value" id="build-value">…</span>
+        <span class="kpi-sub" id="build-sub">CI on main</span>
+      </a>
+      <div class="kpi" id="kpi-progress">
+        <span class="kpi-label">Progress · Week 1–2</span>
+        <span class="kpi-value"
+          ><span id="progress-value">0</span><span class="kpi-of" id="progress-of">/ 0</span></span
+        >
+        <span class="bar" aria-hidden="true"><span id="progress-bar"></span></span>
+        <span class="kpi-sub" id="progress-sub">tickets merged</span>
       </div>
-      <aside id="panel" hidden>
-        <button id="panel-close" class="close" aria-label="Close">×</button>
-        <div id="panel-body"></div>
+      <div class="kpi" id="kpi-today">
+        <span class="kpi-label">Today</span>
+        <span class="kpi-value"><span id="today-merged">0</span><span class="kpi-of">merged</span></span>
+        <span class="kpi-sub" id="today-sub">0 test runs · 0 agent runs</span>
+      </div>
+    </section>
+
+    <main class="grid">
+      <section class="board panel" aria-label="Tickets by stage">
+        <div class="panel-head">
+          <h2>Flow</h2>
+          <span class="muted" id="board-sub">Tickets move left to right</span>
+        </div>
+        <div class="columns" id="columns"></div>
+      </section>
+
+      <aside class="team panel" aria-label="The team">
+        <div id="needs-card"></div>
+        <div class="panel-head">
+          <h2>The team</h2>
+          <span class="muted" id="team-sub"></span>
+        </div>
+        <div class="team-list" id="team"></div>
       </aside>
+
+      <section class="feed panel" aria-label="Activity">
+        <div class="panel-head">
+          <h2>Activity</h2>
+          <span class="muted">Newest first</span>
+        </div>
+        <ol class="feed-list" id="feed"></ol>
+      </section>
     </main>
-    <script type="module" src="/office.js"></script>
+
+    <div class="scrim" id="scrim" hidden></div>
+    <aside class="drawer" id="drawer" aria-hidden="true" tabindex="-1">
+      <button class="drawer-close" id="drawer-close" type="button" aria-label="Close details">✕</button>
+      <div id="drawer-body"></div>
+    </aside>
+
+    <script type="module" src="/app.js"></script>
   </body>
 </html>
