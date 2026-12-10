@@ -2,11 +2,18 @@
 -- F-06: driver phone-OTP login. Better Auth runs as raah_auth, which cannot see tenant tables (RLS, F-04b), so the
 -- two things it needs from `drivers` are narrow SECURITY DEFINER functions (same pattern as app.user_memberships).
 
+-- Digits-only form used to compare numbers. A bare 10-digit Indian number (how distributors usually type it) is
+-- treated as +91; login requests are always E.164, so both spellings of the same number match.
+CREATE FUNCTION app.phone_digits(p text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
+  SELECT CASE WHEN length(regexp_replace(p, '\D', '', 'g')) = 10 THEN '91' ELSE '' END || regexp_replace(p, '\D', '', 'g')
+$$;
+
 -- Can this number log in? True only when an ACTIVE driver has it. Returns nothing else (no enumeration of data).
 CREATE FUNCTION app.driver_phone_allowed(p_phone text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
   SELECT EXISTS (SELECT 1 FROM public.drivers d
-                  WHERE d.active AND ltrim(d.phone, '+') = ltrim(p_phone, '+'))
+                  WHERE d.active AND app.phone_digits(d.phone) = app.phone_digits(p_phone))
 $$;
 
 -- After a verified OTP: link every active driver row with that number to the user, make sure the user has an
@@ -17,7 +24,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 DECLARE r record; n integer := 0;
 BEGIN
   FOR r IN SELECT d.id, d.company_id, d.name, d.user_id FROM public.drivers d
-            WHERE d.active AND ltrim(d.phone, '+') = ltrim(p_phone, '+')
+            WHERE d.active AND app.phone_digits(d.phone) = app.phone_digits(p_phone)
               AND (d.user_id IS NULL OR d.user_id = p_user_id)
             ORDER BY d.company_id, d.id FOR UPDATE
   LOOP
@@ -37,4 +44,6 @@ END $$;
 
 REVOKE ALL ON FUNCTION app.driver_phone_allowed(text), app.link_driver_user(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.driver_phone_allowed(text), app.link_driver_user(text, text) TO raah_auth;
-GRANT USAGE ON SCHEMA app TO raah_auth; -- only these two functions are executable by it
+GRANT USAGE ON SCHEMA app TO raah_auth;
+-- Note: PUBLIC keeps its default EXECUTE on the other app.* functions (company_id(), trigger functions), so raah_auth
+-- can call those too; none is SECURITY DEFINER. Only the two functions above are granted to it explicitly.

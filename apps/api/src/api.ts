@@ -29,8 +29,12 @@ const OTP_ATTEMPTS = 5;
 const OTP_TTL_SECONDS = 300;
 const SEND_LIMITS = [
   { windowMs: 60_000, max: 5 }, // per number per minute
-  { windowMs: 3_600_000, max: 20 }, // and per hour, so a resend cannot keep resetting the wrong-code counter
+  { windowMs: 3_600_000, max: 20 }, // and per hour
 ];
+// Number lockout: 5 wrong verifies lock the NUMBER (send-otp and verify both refused) for 30 minutes, so asking
+// for a new code cannot reset the guess counter.
+const LOCK_FAILS = OTP_ATTEMPTS;
+const LOCK_MS = 30 * 60_000;
 
 type Role = 'owner' | 'admin' | 'dispatcher' | 'accountant' | 'driver' | 'viewer';
 interface Membership {
@@ -111,6 +115,21 @@ export function createApi(opts: ApiOptions): {
     return !blocked;
   }
 
+  // Wrong-verify counter and lock per number (same single-instance caveat as `sends`). Attempts are counted before
+  // Better Auth checks the code and forgiven after a success, so parallel guesses cannot slip past the count.
+  const fails = new Map<string, { n: number; lockedUntil: number }>();
+  const lockedUntil = (phone: string): number => {
+    const f = fails.get(phone);
+    if (f && f.lockedUntil && f.lockedUntil <= Date.now()) fails.delete(phone);
+    return fails.get(phone)?.lockedUntil ?? 0;
+  };
+  function countAttempt(phone: string) {
+    const f = fails.get(phone) ?? { n: 0, lockedUntil: 0 };
+    f.n += 1;
+    if (f.n >= LOCK_FAILS) f.lockedUntil = Date.now() + LOCK_MS;
+    fails.set(phone, f);
+  }
+
   const auth = betterAuth({
     database: authPool,
     secret: opts.secret,
@@ -124,16 +143,37 @@ export function createApi(opts: ApiOptions): {
       // Driver phone login: only active drivers' numbers may request or verify an OTP (so OTP never signs anyone
       // up), and sends are rate limited per number. Runs before Better Auth stores or sends anything.
       before: createAuthMiddleware(async (ctx) => {
+        // Drivers sign in by OTP only: every other phone-number endpoint (password sign-in, password reset, ...)
+        // would skip the checks below, so it is refused outright.
+        if (
+          ctx.path.includes('phone-number') &&
+          ctx.path !== '/phone-number/send-otp' &&
+          ctx.path !== '/phone-number/verify'
+        ) {
+          throw new APIError('NOT_FOUND', { message: 'Not found' });
+        }
         if (ctx.path !== '/phone-number/send-otp' && ctx.path !== '/phone-number/verify') return;
+        if ((ctx.body as { updatePhoneNumber?: unknown } | undefined)?.updatePhoneNumber) {
+          throw new APIError('BAD_REQUEST', { message: 'Changing a phone number is not supported' });
+        }
         const phone = (ctx.body as { phoneNumber?: unknown } | undefined)?.phoneNumber;
         if (typeof phone !== 'string' || !E164.test(phone)) {
           throw new APIError('BAD_REQUEST', { message: 'Invalid phone number' });
         }
         const ok = (await authPool.query('SELECT app.driver_phone_allowed($1) AS ok', [phone])).rows[0]?.ok;
         if (ok !== true) throw new APIError('BAD_REQUEST', { message: 'This number cannot sign in' });
+        if (lockedUntil(phone) > Date.now()) {
+          throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many wrong codes, try again later' });
+        }
+        if (ctx.path === '/phone-number/verify') countAttempt(phone);
         if (ctx.path === '/phone-number/send-otp' && !allowSend(phone)) {
           throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many codes requested, try again later' });
         }
+      }),
+      after: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== '/phone-number/verify') return;
+        const phone = (ctx.body as { phoneNumber?: unknown } | undefined)?.phoneNumber;
+        if (typeof phone === 'string' && !(ctx.context.returned instanceof Error)) fails.delete(phone);
       }),
     },
     plugins: [

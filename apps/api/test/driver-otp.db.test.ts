@@ -57,6 +57,8 @@ const PHONE_A3 = '+919800000005'; // company A, for the rate-limit test
 const PHONE_A4 = '+919800000006'; // company A, precondition probes (a known number must work)
 const PHONE_B = '+919800000002'; // company B
 const PHONE_INACTIVE = '+919800000003'; // company A, active = false
+const PHONE_LOCK = '+919800000007'; // company A, number-lockout test
+const PHONE_TEN = '+919800000008'; // stored as 10 digits (9800000008)
 const PHONE_UNKNOWN = '+919899999999';
 
 let su: pg.Client;
@@ -148,6 +150,8 @@ beforeAll(async () => {
     [COMPANY_A, DEPOT_A, 'DRV-4', 'Inactive Driver', PHONE_INACTIVE, false],
     [COMPANY_A, DEPOT_A, 'DRV-5', 'Probe Driver', PHONE_A4, true],
     [COMPANY_B, DEPOT_B, 'DRV-1', 'Ganesh Shinde', PHONE_B, true],
+    [COMPANY_A, DEPOT_A, 'DRV-6', 'Lock Driver', PHONE_LOCK, true],
+    [COMPANY_A, DEPOT_A, 'DRV-7', 'Ten Digit Driver', '9800000008', true],
   ];
   for (const [co, depot, number, name, phone, active] of drivers) {
     await su.query(
@@ -267,6 +271,60 @@ describe('F-06 driver phone OTP', () => {
     expect(
       (await su.query(`SELECT user_id FROM drivers WHERE phone=$1`, [PHONE_A2])).rows[0].user_id,
     ).toBeNull();
+  });
+
+  it('locks the NUMBER after 5 wrong codes: a new send-otp is refused and a fresh code is not accepted', async () => {
+    await sendOtp(PHONE_LOCK);
+    const first = lastCode(PHONE_LOCK);
+    const bad = first === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i++)
+      expect((await verify(PHONE_LOCK, bad)).res.status).toBeGreaterThanOrEqual(400);
+    const before = sms.length;
+    const again = await sendOtp(PHONE_LOCK);
+    expect(again.res.status).toBeGreaterThanOrEqual(400);
+    expect(sms.length).toBe(before);
+    const v = await verify(PHONE_LOCK, first);
+    expect(v.res.status).toBeGreaterThanOrEqual(400);
+    expect(v.res.headers.get('set-auth-token')).toBeNull();
+  });
+
+  it('refuses password and number-change paths: drivers sign in by OTP only, nothing is stored', async () => {
+    const accounts = (await su.query(`SELECT count(*)::int AS n FROM auth.account`)).rows[0].n;
+    const verifications = (await su.query(`SELECT count(*)::int AS n FROM auth.verification`)).rows[0].n;
+    for (const [path, body] of [
+      ['/api/auth/phone-number/request-password-reset', { phoneNumber: PHONE_A4 }],
+      [
+        '/api/auth/phone-number/reset-password',
+        { phoneNumber: PHONE_A4, otp: '123456', newPassword: 'x'.repeat(12) },
+      ],
+      ['/api/auth/sign-in/phone-number', { phoneNumber: PHONE_A4, password: 'x'.repeat(12) }],
+    ] as const) {
+      const r = await post(path, body);
+      expect(r.res.status, path).toBeGreaterThanOrEqual(400);
+      expect(r.res.status, path).toBeLessThan(500);
+    }
+    expect((await su.query(`SELECT count(*)::int AS n FROM auth.account`)).rows[0].n).toBe(accounts);
+    expect((await su.query(`SELECT count(*)::int AS n FROM auth.verification`)).rows[0].n).toBe(
+      verifications,
+    );
+  });
+
+  it('refuses verify with updatePhoneNumber (no linking a driver to a signed-in web user)', async () => {
+    await sendOtp(PHONE_A4);
+    const r = await post('/api/auth/phone-number/verify', {
+      phoneNumber: PHONE_A4,
+      code: lastCode(PHONE_A4),
+      updatePhoneNumber: true,
+    });
+    expect(r.res.status).toBeGreaterThanOrEqual(400);
+    expect(
+      (await su.query(`SELECT user_id FROM drivers WHERE phone=$1`, [PHONE_A4])).rows[0].user_id,
+    ).toBeNull();
+  });
+
+  it('a driver stored with a 10-digit number can log in with the E.164 form', async () => {
+    const token = await loginDriver(PHONE_TEN);
+    expect((await get('/api/v1/me', token)).res.status).toBe(200);
   });
 
   it('rate limits OTP sends per number (429 after 5 in a minute, no further SMS)', async () => {

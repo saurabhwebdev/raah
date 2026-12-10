@@ -38,9 +38,13 @@ Base path `/api/v1`. JSON only. All ids are uuids; responses also include the re
 - First successful verify (`app.link_driver_user`): `drivers.user_id` is set to the user, an active `driver`
   membership is created in the driver's company (an existing membership is left alone) and a `driver.user_linked`
   event is written. Later logins reuse the same user. A number used by drivers in several companies links all of them.
-- Limits: 6-digit code valid 5 minutes; 5 wrong codes lock the code (the correct one is refused afterwards);
-  sends are limited per number to 5 per minute and 20 per hour (429). The send log is in memory, so with several
-  API instances it must move to the database.
+- Limits: 6-digit code valid 5 minutes; 5 wrong codes lock the **number** for 30 minutes: `send-otp` and `verify`
+  are both refused (429), so asking for a new code cannot reset the guess counter. Sends are limited per number to
+  5 per minute and 20 per hour (429). The send log and lock state are in memory, so with several API instances they
+  must move to the database.
+- Drivers sign in by OTP only: the other phone-number endpoints (`sign-in/phone-number`, `request-password-reset`,
+  `reset-password`) and `verify` with `updatePhoneNumber` are refused. `drivers.phone` may be stored as 10 digits;
+  it matches the E.164 login number as `+91` + 10 digits (`app.phone_digits`).
 
 - API keys: shown once, stored as sha256, prefix visible (`rk_live_ab12`). Scopes: `orders:write`,
   `orders:read`, `outlets:write`, `outlets:read`, `trips:read`, `payments:read`, `webhooks:manage`.
