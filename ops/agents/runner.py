@@ -305,6 +305,31 @@ def push(wt: Path, branch: str) -> None:
     sh(["git", "push", "-q", "-u", "origin", branch], cwd=wt, timeout=300)
 
 
+def sync_with_main(t: dict, wt: Path, branch: str) -> None:
+    """Bring the ticket branch up to date by merging origin/main into it (no history rewrite, no force-push).
+    On conflicts the owning dev agent resolves them."""
+    git_fetch()
+    behind = sh(["git", "rev-list", "--count", "HEAD..origin/main"], cwd=wt).strip()
+    if behind == "0":
+        return
+    log(f"branch is {behind} commit(s) behind main: merging origin/main", t["id"])
+    env = {**os.environ, "GIT_EDITOR": "true"}
+    p = subprocess.run(["git", "merge", "--no-edit", "origin/main"], cwd=wt, capture_output=True, text=True, env=env)
+    if p.returncode == 0:
+        return
+    log("merge conflicts: handing to the dev agent", t["id"])
+    run_agent(t["owner"], preamble(t, t["owner"], branch, wt) + """
+Your job now: a merge of origin/main into this branch is in progress and has conflicts (see `git status`).
+Resolve every conflict keeping the intent of BOTH sides (main has other merged tickets and tools; do not drop them).
+Run the relevant checks (pnpm install, typecheck, lint, format:check, tests). Then `git add` the resolved files and finish
+the merge with `git -c core.editor=true commit --no-edit`. Do not rebase, do not push. End with "RESULT: done".""",
+              wt, t, branch, "merge-main")
+    if (wt / ".git").exists() and sh(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=wt, check=False).strip():
+        raise RuntimeError("merge with main still in progress after the dev agent's attempt")
+    if sh(["git", "diff", "--name-only", "--diff-filter=U"], cwd=wt, check=False).strip():
+        raise RuntimeError("unresolved merge conflicts remain")
+
+
 def find_pr(branch: str) -> dict | None:
     owner = REPO.split("/")[0]
     prs = gh_api(f"repos/{REPO}/pulls?state=open&head={owner}:{branch}") or []
@@ -424,26 +449,36 @@ Review comments:
 End with "RESULT: done".""", wt, t, branch, f"fix-review{rnd}")
             push(wt, branch)
 
-        # 4. CI
-        for attempt in range(CI_FIX_ROUNDS + 1):
+        # 4. up to date with main + CI green + merge (retry if main moved meanwhile)
+        ci_fixes = 0
+        for _ in range(5):
+            sync_with_main(t, wt, branch)
             push(wt, branch)
             green, failures = wait_ci(pr["number"], t)
-            if green:
-                break
-            if attempt == CI_FIX_ROUNDS:
-                block(t, f"CI still failing after {CI_FIX_ROUNDS} fix attempts (PR #{pr['number']})")
-                return "blocked"
-            log(f"CI failed, fix attempt {attempt + 1}", t["id"])
-            run_agent(t["owner"], preamble(t, t["owner"], branch, wt) + f"""
+            if not green:
+                if ci_fixes >= CI_FIX_ROUNDS:
+                    block(t, f"CI still failing after {CI_FIX_ROUNDS} fix attempts (PR #{pr['number']})")
+                    return "blocked"
+                ci_fixes += 1
+                log(f"CI failed, fix attempt {ci_fixes}", t["id"])
+                run_agent(t["owner"], preamble(t, t["owner"], branch, wt) + f"""
 Your job now: CI failed on PR #{pr['number']}. Make it green without weakening tests or checks. Failures:
 {failures}
-Commit. End with "RESULT: done".""", wt, t, branch, f"fix-ci{attempt + 1}")
-
-        # 5. merge
-        wait_while_stopped(t["id"])
-        office_event("release-guardian", f"Merging PR #{pr['number']}", t["id"], branch, handoffTo="server")
-        gh_api(f"repos/{REPO}/pulls/{pr['number']}/merge", "PUT",
-               {"merge_method": "squash", "commit_title": f"{t['id']}: {t['title']} (#{pr['number']})"})
+Commit. End with "RESULT: done".""", wt, t, branch, f"fix-ci{ci_fixes}")
+                continue
+            # 5. merge
+            wait_while_stopped(t["id"])
+            office_event("release-guardian", f"Merging PR #{pr['number']}", t["id"], branch, handoffTo="server")
+            try:
+                gh_api(f"repos/{REPO}/pulls/{pr['number']}/merge", "PUT",
+                       {"merge_method": "squash", "commit_title": f"{t['id']}: {t['title']} (#{pr['number']})"})
+                break
+            except RuntimeError as e:
+                log(f"merge refused ({str(e)[:160]}); syncing with main and retrying", t["id"])
+                time.sleep(10)
+        else:
+            block(t, f"could not merge PR #{pr['number']} after several attempts")
+            return "blocked"
         try:
             gh_api(f"repos/{REPO}/issues/{t['number']}", "PATCH", {"state": "closed"})
         except Exception:
