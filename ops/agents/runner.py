@@ -308,6 +308,9 @@ def setup_worktree(t: dict) -> tuple[Path, str]:
     wt = WORKTREES / t["id"]
     git_fetch()
     if wt.exists():
+        # a previous attempt may have died half-way through a merge with main: start that step clean
+        if sh(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=wt, check=False).strip():
+            sh(["git", "merge", "--abort"], cwd=wt, check=False)
         return wt, sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wt).strip()
     remote = sh(["git", "ls-remote", "--heads", "origin", branch], cwd=RAAH_HOME).strip()
     if remote:
