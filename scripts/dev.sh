@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command dev: start raah compose services, wait for postgis, then run the API.
+# One-command dev: start raah compose services, wait for postgis, apply migrations, then run the API.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/env.sh
@@ -15,4 +15,5 @@ if [ "$status" != healthy ]; then
   echo "PostGIS did not become healthy within 60s (status: $status). See: docker compose -p raah logs postgis" >&2
   exit 1
 fi
+pnpm --filter @raah/db migrate up   # forward-only; no-op when up to date
 exec pnpm --filter @raah/api dev

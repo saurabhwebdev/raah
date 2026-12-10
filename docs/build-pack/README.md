@@ -15,7 +15,7 @@ with a cash handover.
 | File | What it answers |
 |---|---|
 | `01-domain.md` | Words we use, the entities and how they relate (ER diagram) |
-| `02-schema.sql` | The Postgres 16 + PostGIS database. Tested by `tests/schema/schema_test.sql` on PostGIS 3.4 |
+| `02-schema.sql` | The Postgres 16 + PostGIS database (reference; applied through the forward-only migrations in `packages/db/migrations`). Tested by `tests/schema/schema_test.sql` on PostGIS 3.4 |
 | `03-state-machines.md` | Statuses, allowed transitions, who triggers them, side effects |
 | `04-api.md` | REST API, auth, errors, webhooks, driver-app sync contract |
 | `05-screens.md` | Every web and driver-app screen: purpose, elements, actions, empty/error states |

@@ -95,6 +95,8 @@ jobs:
           --health-retries 20
     env:
       DATABASE_URL: postgres://ci:ci-throwaway-password@localhost:5432/raah_test
+      # the migration suite creates/drops its own databases (F-03)
+      TEST_DATABASE_ADMIN_URL: postgres://ci:ci-throwaway-password@localhost:5432/postgres
       PGPASSWORD: ci-throwaway-password
     steps:
       - uses: actions/checkout@v4

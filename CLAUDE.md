@@ -48,6 +48,7 @@ docker compose -p raah ps
 psql -v ON_ERROR_STOP=1 -d <fresh db> -f docs/build-pack/02-schema.sql
 psql -v ON_ERROR_STOP=1 -d <fresh db> -f tests/schema/schema_test.sql
 pnpm install && pnpm test             # typecheck: pnpm typecheck; lint: pnpm lint; db tests: DATABASE_URL=... pnpm test:db
+pnpm migrate                          # apply packages/db/migrations (forward-only, see packages/db/README.md)
 ruff check .                            # Python POC lint
 ```
 

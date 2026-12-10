@@ -176,11 +176,14 @@ describe('re-running is a no-op', () => {
   });
 
   it('records each migration exactly once', async () => {
-    const [{ n }] = await query<{ n: string }>(`select count(*) n from (select 1 from pgmigrations) t`).catch(
-      () => [{ n: '-1' }],
+    // node-pg-migrate keeps its history in migrations.pgmigrations (outside public, so raah_app's
+    // "all tables in schema public" grant never reaches it); public.pgmigrations is the tool default.
+    const [{ t }] = await query<{ t: string | null }>(
+      `select coalesce(to_regclass('migrations.pgmigrations'), to_regclass('public.pgmigrations'))::text t`,
     );
-    // tool-agnostic: node-pg-migrate uses "pgmigrations"; accept the count only if that table exists
-    if (Number(n) >= 0) expect(Number(n)).toBe(migrationFiles().length);
+    expect(t, 'migration history table must exist').toBeTruthy();
+    const [{ n }] = await query<{ n: string }>(`select count(*) n from ${t}`);
+    expect(Number(n)).toBe(migrationFiles().length);
   });
 });
 

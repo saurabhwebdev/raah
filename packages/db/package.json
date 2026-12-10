@@ -7,9 +7,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "test:db": "bash scripts/test-db.sh",
+    "migrate": "node-pg-migrate --migrations-dir migrations --migrations-schema migrations --create-migrations-schema --check-order",
     "seed": "tsx src/seed.ts"
   },
   "dependencies": {
+    "node-pg-migrate": "^8.0.4",
     "pg": "^8.23.1"
   },
   "devDependencies": {
