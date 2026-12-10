@@ -57,8 +57,8 @@ export class ConsoleSmsProvider implements SmsProvider {
   readonly fixedOtp: string;
   private readonly logger: Logger;
 
-  constructor(opts: Partial<Logger> & { fixedOtp?: string } = {}) {
-    this.logger = { log: opts.log ?? defaultLogger.log };
+  constructor(opts: { logger?: Logger; fixedOtp?: string } = {}) {
+    this.logger = opts.logger ?? defaultLogger;
     this.fixedOtp = opts.fixedOtp ?? '123456';
   }
 

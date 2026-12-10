@@ -9,7 +9,7 @@ import { trafficSourceContract } from './contract/traffic.contract';
 const quiet = { log: () => {} };
 
 messagingProviderContract('console', () => new ConsoleMessagingProvider(quiet));
-smsProviderContract('console', () => new ConsoleSmsProvider(quiet));
+smsProviderContract('console', () => new ConsoleSmsProvider({ logger: quiet }));
 
 // Reference fakes keep the Geocoder/TrafficSource contracts honest until real adapters exist.
 geocoderContract(
@@ -22,10 +22,9 @@ geocoderContract(
   }),
   { address: 'FC Road', pincode: '411001' },
 );
-trafficSourceContract(
-  'reference fake',
-  (): TrafficSource => ({ factor: async () => ({ factor: 1.3, source: 'configured' }) }),
-);
+trafficSourceContract('reference fake', (): TrafficSource => ({
+  factor: async () => ({ factor: 1.3, source: 'configured' }),
+}));
 
 describe('ConsoleMessagingProvider recording', () => {
   it('records each message for assertions and logs it', async () => {
@@ -62,13 +61,44 @@ describe('ConsoleMessagingProvider recording', () => {
 
 describe('ConsoleSmsProvider recording', () => {
   it('records sms for assertions', async () => {
-    const p = new ConsoleSmsProvider(quiet);
+    const p = new ConsoleSmsProvider({ logger: quiet });
     const r = await p.send('+919800000002', 'code 111111');
     expect(p.sent).toEqual([{ id: r.id, to: '+919800000002', body: 'code 111111' }]);
   });
 
+  it('logs each sms through a class-based logger', async () => {
+    class L {
+      lines: string[] = [];
+      log(l: string) {
+        this.lines.push(l);
+      }
+    }
+    const logger = new L();
+    await new ConsoleSmsProvider({ logger }).send('+919800000002', 'code 111111');
+    expect(logger.lines).toHaveLength(1);
+    expect(logger.lines[0]).toContain('+919800000002');
+  });
+
   it('exposes a fixed OTP for dev and tests', () => {
-    expect(new ConsoleSmsProvider(quiet).fixedOtp).toMatch(/^\d{6}$/);
-    expect(new ConsoleSmsProvider({ ...quiet, fixedOtp: '654321' }).fixedOtp).toBe('654321');
+    expect(new ConsoleSmsProvider({ logger: quiet }).fixedOtp).toMatch(/^\d{6}$/);
+    expect(new ConsoleSmsProvider({ logger: quiet, fixedOtp: '654321' }).fixedOtp).toBe('654321');
+  });
+});
+
+describe('ConsoleMessagingProvider.parseCallback', () => {
+  const p = new ConsoleMessagingProvider(quiet);
+  const cb = (body: unknown) => p.parseCallback({ headers: {}, body });
+
+  it('parses a valid body into { id, status, raw }', () => {
+    const body = { id: 'm1', status: 'delivered' };
+    expect(cb(body)).toEqual({ id: 'm1', status: 'delivered', raw: body });
+  });
+
+  it('rejects unknown status, empty or missing id, and null', () => {
+    expect(cb({ id: 'm1', status: 'bogus' })).toBeNull();
+    expect(cb({ id: '', status: 'sent' })).toBeNull();
+    expect(cb({ status: 'sent' })).toBeNull();
+    expect(cb({ id: 'm1' })).toBeNull();
+    expect(cb(null)).toBeNull();
   });
 });
