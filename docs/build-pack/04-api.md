@@ -43,6 +43,14 @@ Roles: **O** owner, **A** admin, **D** dispatcher, **C** accountant (cash/paymen
   (401), `conflict` (409), `invalid_transition` (409), `idempotency_mismatch` (409), `rate_limited` (429),
   `internal` (500).
 - **Rate limits:** 600 req/min per API key, 120 req/min per user for writes. `Retry-After` on 429.
+- **Request ids:** every response carries `X-Request-Id` (`req_<hex>`); a sane incoming `X-Request-Id` is kept.
+  The same id is `error.request_id`.
+- **Implementation (F-09, `apps/api/src/conventions/`):** cursors encode the sort signature plus the last row's
+  sort values and id (keyset, never OFFSET), so a cursor from another sort is `validation_failed`; sort columns
+  must be NOT NULL; filters/sort come from a per-endpoint whitelist spec and unknown params are
+  `validation_failed`. Idempotency rows are claimed inside the request transaction (concurrent duplicates wait,
+  then replay), expire after 24 h, and a different body, method or path is `idempotency_mismatch`.
+  The rate limiter is in-memory (single process) until a shared store is needed.
 
 ## Endpoints
 
