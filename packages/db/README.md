@@ -40,3 +40,15 @@ scripts.
 4. Destructive changes on real data (drop column/table, type narrowing) need a `decision-needed` issue
    first (`docs/agents/ESCALATION.md`).
 5. `pnpm test:db` must pass, including the parity check with `02-schema.sql`.
+
+## Tenancy middleware (F-04)
+
+Application code gets database access only through `src/tenancy.ts`:
+
+- `createTenantPool(url, opts?)`: a `pg.Pool` whose every connection runs as `raah_app` (`-c role=raah_app` at
+  connection startup), even if the URL's user is a superuser. RLS therefore always applies.
+- `withTenant(pool, companyId, fn)`: `BEGIN; set_config('app.company_id', $1, true); fn(client); COMMIT`
+  (`ROLLBACK` on error). A missing or non-uuid `companyId` is rejected before touching the database. The
+  setting is transaction-local, so it never leaks to the next user of a pooled connection.
+
+With no tenant set, tenant tables return 0 rows and writes fail on RLS. No un-scoped client factory is exported.
