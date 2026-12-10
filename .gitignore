@@ -21,8 +21,18 @@ poc/routing/results/map.html
 .idea/
 .vscode/
 
+# Agent Office (hook settings)
+.claude/office.env
+
+# node
+dist/
+
 # Agent runner (secrets, logs, state)
 ops/agents/agents.env
 ops/agents/logs/
 ops/agents/state.json
 ops/agents/STOP
+ops/agents/runner-settings.json
+
+# Caddy snippets with password hashes, site-check baselines (not committed)
+ops/caddy/

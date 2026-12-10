@@ -72,7 +72,7 @@ jobs:
       - id: d
         run: |
           [ -f package.json ] && echo "has_node=true" >> "$GITHUB_OUTPUT" || echo "has_node=false" >> "$GITHUB_OUTPUT"
-          [ -f apps/web/package.json ] && echo "has_web=true" >> "$GITHUB_OUTPUT" || echo "has_web=false" >> "$GITHUB_OUTPUT"
+          grep -q '"test:e2e"' apps/web/package.json 2>/dev/null && echo "has_web=true" >> "$GITHUB_OUTPUT" || echo "has_web=false" >> "$GITHUB_OUTPUT"
 
   app:
     name: Typecheck, unit + integration tests
