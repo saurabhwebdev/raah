@@ -17,6 +17,8 @@ build pack the team codes from, the routing proof of concept, and the local rout
 | `docker-compose.yml` | Local PostGIS, OSRM and VROOM services |
 | `vroom-conf/` | VROOM settings (points VROOM at the OSRM container) |
 | `.github/workflows/ci.yml` | CI: schema tests on PostGIS, Python lint, secret scan |
+| `CLAUDE.md`, `.claude/agents/`, `docs/agents/` | The agent team that builds Raah: rules, 21 role definitions, workflow and escalation |
+| `.github/workflows/routing-benchmark.yml` | Nightly planner benchmark (skipped until the planner exists) |
 
 ## Local services
 

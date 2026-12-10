@@ -1,0 +1,37 @@
+name: Routing benchmark
+
+# Nightly check that the planner never gets worse on the POC's Pune day (500 outlets, 12 vans,
+# poc/routing/data/sample.json + poc/routing/traffic.yml). Fails if it serves fewer stops, needs more vans,
+# adds more than 2% km versus the stored baseline, or planning takes over 120 s.
+# Disabled until the planner exists: the job is skipped while apps/api/src/planning/ is missing.
+
+on:
+  schedule:
+    - cron: "30 20 * * *"   # 02:00 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      has_planner: ${{ steps.d.outputs.has_planner }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: d
+        run: |
+          if [ -d apps/api/src/planning ] && [ -f package.json ]; then echo "has_planner=true"; else echo "has_planner=false"; fi >> "$GITHUB_OUTPUT"
+
+  benchmark:
+    needs: detect
+    if: needs.detect.outputs.has_planner == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start OSRM + VROOM with the benchmark map extract
+        run: echo 'TODO(optimisation-engineer, week 3) - build or download a small Pune OSRM extract and start services'
+      - name: Run benchmark
+        run: echo 'TODO(optimisation-engineer, week 3) - pnpm --filter api bench:routing --baseline poc/routing/results/baseline.json'
