@@ -151,6 +151,40 @@ BEGIN
          'every public table has RLS enabled';
 END $$;
 
+-- F-05: app.user_memberships (SECURITY DEFINER) and auth."user"."lastCompanyId"
+INSERT INTO companies (id, code, name) VALUES
+  ('aaaaaaaa-0000-4000-8000-0000000000a1', 'f05-a', 'F05 A'), ('aaaaaaaa-0000-4000-8000-0000000000b2', 'f05-b', 'F05 B');
+INSERT INTO auth."user" (id, name, email) VALUES ('f05-u1', 'u1', 'f05u1@x.test'), ('f05-u2', 'u2', 'f05u2@x.test');
+INSERT INTO memberships (company_id, user_id, role, active) VALUES
+  ('aaaaaaaa-0000-4000-8000-0000000000a1', 'f05-u1', 'admin', true),
+  ('aaaaaaaa-0000-4000-8000-0000000000b2', 'f05-u1', 'viewer', true),
+  ('aaaaaaaa-0000-4000-8000-0000000000b2', 'f05-u2', 'admin', false);
+UPDATE auth."user" SET "lastCompanyId" = 'aaaaaaaa-0000-4000-8000-0000000000b2' WHERE id = 'f05-u1';
+SET ROLE raah_app;
+RESET app.company_id;
+DO $$
+BEGIN
+  ASSERT (SELECT count(*) FROM app.user_memberships('f05-u1')) = 2, 'user_memberships: both companies, no tenant set';
+  ASSERT (SELECT array_agg(role ORDER BY role) FROM app.user_memberships('f05-u1')) = ARRAY['admin','viewer'], 'user_memberships roles';
+  ASSERT (SELECT count(*) FROM app.user_memberships('f05-u2')) = 0, 'user_memberships: inactive memberships excluded';
+  ASSERT (SELECT count(*) FROM app.user_memberships('no-such-user')) = 0, 'user_memberships: unknown user';
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  ASSERT NOT has_function_privilege('public', 'app.user_memberships(text)', 'EXECUTE'), 'PUBLIC cannot execute user_memberships';
+  ASSERT has_function_privilege('raah_app', 'app.user_memberships(text)', 'EXECUTE'), 'raah_app can execute user_memberships';
+  ASSERT (SELECT prosecdef FROM pg_proc WHERE oid = 'app.user_memberships(text)'::regprocedure), 'user_memberships is SECURITY DEFINER';
+END $$;
+DELETE FROM memberships WHERE user_id IN ('f05-u1', 'f05-u2');
+DELETE FROM companies WHERE id = 'aaaaaaaa-0000-4000-8000-0000000000b2';
+DO $$
+BEGIN
+  ASSERT (SELECT "lastCompanyId" IS NULL FROM auth."user" WHERE id = 'f05-u1'), 'deleting a company clears lastCompanyId';
+END $$;
+DELETE FROM companies WHERE id = 'aaaaaaaa-0000-4000-8000-0000000000a1';
+DELETE FROM auth."user" WHERE id IN ('f05-u1', 'f05-u2');
+
 -- ---------------------------------------------------------------- auth schema: raah_auth only (F-04b)
 DO $$
 BEGIN

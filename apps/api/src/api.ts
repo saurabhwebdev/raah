@@ -1,0 +1,222 @@
+// F-05: Better Auth (email+password, email OTP) mounted at /api/auth/*, and the REST API at /api/v1/*
+// (docs/build-pack/04-api.md "Auth"). Roles come from `memberships` and are read on every request;
+// X-Company-Id is only ever honoured after it matched an active membership of the session's user.
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { betterAuth } from 'better-auth';
+import { emailOTP } from 'better-auth/plugins';
+import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
+import pg from 'pg';
+import { createTenantPool, type TenantClient } from '@raah/db';
+
+export interface ApiOptions {
+  /** LOGIN role that is only a member of raah_app (same as createTenantPool). */
+  databaseUrl: string;
+  /** LOGIN role that is only a member of raah_auth: Better Auth's own pool (F-04b, docs/adr/0002-auth-role.md). */
+  authDatabaseUrl: string;
+  secret: string;
+  baseUrl: string;
+  sendEmailOtp: (m: { email: string; otp: string; type: string }) => Promise<void>;
+}
+
+type Role = 'owner' | 'admin' | 'dispatcher' | 'accountant' | 'driver' | 'viewer';
+interface Membership {
+  company_id: string;
+  company_name: string;
+  role: Role;
+}
+interface Ctx {
+  user: { id: string; email: string; name: string };
+  memberships: Membership[];
+  company: Membership; // resolved active company (tenant routes only)
+  client: TenantClient;
+}
+
+// Route guards (build pack 04: O A D C(accountant) R(driver) V). Roles are data in memberships; this table
+// only says which roles a route accepts.
+const ALL: Role[] = ['owner', 'admin', 'dispatcher', 'accountant', 'driver', 'viewer'];
+const tenantRoutes: Record<string, { roles: Role[]; run: (c: Ctx) => Promise<unknown> }> = {
+  'GET /company': {
+    roles: ALL,
+    run: async (c) =>
+      (await c.client.query('SELECT id, name FROM companies WHERE id = app.company_id()')).rows[0],
+  },
+  'GET /members': {
+    roles: ['owner', 'admin'],
+    run: async (c) => ({
+      data: (
+        await c.client.query(
+          'SELECT id, user_id, role, depot_ids, active FROM memberships ORDER BY created_at, id',
+        )
+      ).rows,
+    }),
+  },
+  'GET /live': { roles: ['owner', 'admin', 'dispatcher', 'viewer'], run: async () => ({ data: [] }) },
+};
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+  }
+}
+const unauthenticated = () => new HttpError(401, 'unauthenticated', 'Sign in to continue');
+// One message for every company refusal: a missing company looks the same as one the user is not in.
+const noCompany = () => new HttpError(403, 'forbidden', 'You do not have access to this company');
+const wrongRole = () => new HttpError(403, 'forbidden', 'Your role cannot do this');
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function createApi(opts: ApiOptions): {
+  handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  close: () => Promise<void>;
+} {
+  // Better Auth (and the auth.user "last used company" column) use their own raah_auth pool: raah_app has no
+  // access to auth.*. The cross-company membership lookup is a narrow security-definer function called as
+  // raah_app; everything touching tenant data goes through createTenantPool().withTenant.
+  const authPool = new pg.Pool({ connectionString: opts.authDatabaseUrl, options: '-c search_path=auth' });
+  authPool.on('error', () => {});
+  const appPool = new pg.Pool({ connectionString: opts.databaseUrl, options: '-c role=raah_app' });
+  appPool.on('error', () => {});
+  const tenants = createTenantPool(opts.databaseUrl);
+
+  const auth = betterAuth({
+    database: authPool,
+    secret: opts.secret,
+    baseURL: opts.baseUrl,
+    trustedOrigins: [opts.baseUrl],
+    // Decision (F-05 review): public sign-up is closed. Users are created by a privileged path (invites,
+    // support tooling), never by an anonymous request: avoids pre-hijack of invited emails and account enumeration.
+    emailAndPassword: { enabled: true, disableSignUp: true },
+    advanced: { defaultCookieAttributes: { httpOnly: true, sameSite: 'lax' } },
+    plugins: [
+      emailOTP({
+        disableSignUp: true,
+        sendVerificationOTP: ({ email, otp, type }) => opts.sendEmailOtp({ email, otp, type }),
+      }),
+    ],
+  });
+  const authHandler = toNodeHandler(auth);
+
+  async function membershipsOf(userId: string): Promise<Membership[]> {
+    const r = await appPool.query<Membership>(
+      'SELECT company_id, company_name, role FROM app.user_memberships($1)',
+      [userId],
+    );
+    return r.rows;
+  }
+
+  const lastUsed = async (userId: string): Promise<string | null> =>
+    (await authPool.query('SELECT "lastCompanyId" AS id FROM auth."user" WHERE id = $1', [userId])).rows[0]
+      ?.id ?? null;
+
+  /** header > last used > the only membership > null. A header that matches no membership is refused. */
+  async function resolveActive(userId: string, header: string | undefined, ms: Membership[]) {
+    if (header) {
+      if (!UUID.test(header)) throw noCompany();
+      const m = ms.find((x) => x.company_id === header.toLowerCase());
+      if (!m) throw noCompany();
+      return m;
+    }
+    const last = await lastUsed(userId);
+    const fromLast = last ? ms.find((x) => x.company_id === last) : undefined;
+    if (fromLast) return fromLast;
+    return ms.length === 1 ? ms[0]! : null;
+  }
+
+  async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > 64 * 1024) throw new HttpError(413, 'validation_failed', 'Body too large');
+      chunks.push(c as Buffer);
+    }
+    try {
+      const v: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
+    } catch {
+      /* falls through */
+    }
+    throw new HttpError(422, 'validation_failed', 'Body must be a JSON object');
+  }
+
+  async function v1(req: IncomingMessage, path: string): Promise<{ status: number; body: unknown }> {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+    if (!session) throw unauthenticated();
+    const user = { id: session.user.id, email: session.user.email, name: session.user.name };
+    const header = (req.headers['x-company-id'] as string | undefined)?.trim() || undefined;
+    const ms = await membershipsOf(user.id);
+    const key = `${req.method} ${path}`;
+
+    if (key === 'GET /me') {
+      const active = await resolveActive(user.id, header, ms);
+      return { status: 200, body: { user, memberships: ms, active_company_id: active?.company_id ?? null } };
+    }
+    if (key === 'POST /session/company') {
+      const id = (await readJson(req)).company_id;
+      if (typeof id !== 'string')
+        throw new HttpError(422, 'validation_failed', 'company_id is required', { fields: ['company_id'] });
+      const m = UUID.test(id) ? ms.find((x) => x.company_id === id.toLowerCase()) : undefined;
+      if (!m) throw noCompany();
+      await authPool.query('UPDATE auth."user" SET "lastCompanyId" = $1 WHERE id = $2', [
+        m.company_id,
+        user.id,
+      ]);
+      return { status: 200, body: { active_company_id: m.company_id } };
+    }
+    const route = tenantRoutes[key];
+    if (!route) throw new HttpError(404, 'not_found', 'Not found');
+    const company = await resolveActive(user.id, header, ms);
+    if (!company) throw noCompany();
+    if (!route.roles.includes(company.role)) throw wrongRole();
+    const body = await tenants.withTenant(company.company_id, (client) =>
+      route.run({ user, memberships: ms, company, client }),
+    );
+    return { status: 200, body };
+  }
+
+  const send = (res: ServerResponse, status: number, body: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+
+  return {
+    async handler(req, res) {
+      const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+      if (path.startsWith('/api/auth/') || path === '/api/auth') {
+        await authHandler(req, res);
+        return;
+      }
+      const requestId = randomUUID();
+      try {
+        if (!path.startsWith('/api/v1/')) throw new HttpError(404, 'not_found', 'Not found');
+        const r = await v1(req, path.slice('/api/v1'.length));
+        send(res, r.status, r.body);
+      } catch (e) {
+        if (e instanceof HttpError) {
+          send(res, e.status, {
+            error: {
+              code: e.code,
+              message: e.message,
+              request_id: requestId,
+              ...(e.details ? { details: e.details } : {}),
+            },
+          });
+        } else {
+          console.error(`request ${requestId} failed:`, e instanceof Error ? e.name : 'error');
+          send(res, 500, {
+            error: { code: 'internal', message: 'Something went wrong', request_id: requestId },
+          });
+        }
+      }
+    },
+    async close() {
+      await Promise.all([tenants.end(), authPool.end(), appPool.end()]);
+    },
+  };
+}

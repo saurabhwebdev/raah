@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@raah/db": "workspace:*",
+    "better-auth": "^1.7.30",
     "pg": "^8.23.1"
   },
   "devDependencies": {
