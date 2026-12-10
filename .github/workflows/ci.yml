@@ -50,6 +50,8 @@ jobs:
           python-version: '3.12'
       - run: pip install ruff==0.17.6
       - run: ruff check .
+      - name: Agent runner unit tests
+        run: python -m unittest discover -s ops/agents -p 'test_*.py' -v
 
   secrets:
     name: Secret scan (gitleaks)

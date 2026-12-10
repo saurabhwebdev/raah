@@ -191,7 +191,9 @@ def git_fetch() -> None:
 
 
 # ------------------------------------------------------------------ tickets
-TICKET_RE = re.compile(r"^([FM]-\d{2}):\s*(.+)$")
+TICKET_RE = re.compile(r"^([A-Z]{1,3}-\d{2}[a-z]?):\s*(.+)$")
+PHASE_WEEKS = tuple(w.strip() for w in os.environ.get("RAAH_PHASE_WEEKS", "week-1,week-2").split(",") if w.strip())
+PHASE_NAME = os.environ.get("RAAH_PHASE_NAME", "Weeks 1-2")
 
 
 def list_tickets() -> list[dict]:
@@ -204,18 +206,19 @@ def list_tickets() -> list[dict]:
         if not m:
             continue
         labels = [lab["name"] for lab in i["labels"]]
-        week = next((lab for lab in labels if lab.startswith("week-")), None)
-        if not week:
+        week = next((lab for lab in labels if lab in PHASE_WEEKS), None)
+        if not week or "epic" in labels:   # only the current phase's tickets, never epics
             continue
         body = i.get("body") or ""
         dep_sec = re.search(r"## Dependencies\s*\n(.*?)(\n## |\Z)", body, re.S)
-        deps = re.findall(r"\b([FM]-\d{2})\b", dep_sec.group(1)) if dep_sec else []
+        deps = re.findall(r"\b([A-Z]{1,3}-\d{2}[a-z]?)\b", dep_sec.group(1)) if dep_sec else []
         roles = [lab.split(":", 1)[1] for lab in labels if lab.startswith("agent:")]
         owner = next((r for r in DEV_ROLES if r in roles), roles[0] if roles else "backend-dev")
         by_id[m.group(1)] = {"id": m.group(1), "title": m.group(2), "number": i["number"], "state": i["state"],
                              "labels": labels, "week": week, "deps": deps, "owner": owner, "body": body}
     def order(t: dict) -> tuple:
-        return (t["week"], t["id"][0] != "F", int(t["id"][2:]))
+        prefix, num = t["id"].split("-", 1)
+        return (t["week"], {"F": 0, "M": 1}.get(prefix, 2), int(num[:2]), num[2:])
     return sorted(by_id.values(), key=order)
 
 
@@ -300,6 +303,9 @@ Rules: follow CLAUDE.md; commit your work on this branch with clear messages tha
 trailer line "Agent: {role}"; do NOT push, do NOT open or merge PRs, do NOT touch main (the runner does that).
 A test database you may use: env TEST_DATABASE_URL (database may not exist: create it from template raah_agents_template using
 TEST_DATABASE_ADMIN_URL). Never print secrets.
+If you create a follow-up issue that must be done in this phase (e.g. a split-out part of this ticket), title it
+"{t['id']}b: <title>" (next free letter), give it the label "{t['week']}" plus an "agent:<role>" label, and use the ticket
+issue format (Acceptance criteria / Tests to write first / Dependencies). Other follow-ups: no week label.
 If you hit an escalation item from ESCALATION.md: open a decision-needed issue exactly as described there (gh issue create
 --repo {REPO} --label decision-needed ...), then end your reply with the line "ESCALATE: #<issue number>" and stop.
 
@@ -554,6 +560,82 @@ def worker(t: dict) -> None:
     update_state(t["id"], status=result, ended=now(), failures=failures)
 
 
+def phase_summary(tickets: list[dict], blocked: list[dict]) -> str:
+    """Body of the end-of-phase issue: merged tickets with PRs, blocked ones, follow-ups, decisions, usage."""
+    prs = gh_api(f"repos/{REPO}/pulls?state=closed&per_page=100", paginate=True) or []
+    pr_for: dict[str, dict] = {}
+    for pr in prs:
+        m = TICKET_RE.match(pr.get("title", ""))
+        if m and pr.get("merged_at"):
+            pr_for.setdefault(m.group(1), pr)
+    lines = [f"The agent runner finished **{PHASE_NAME}** and has paused itself (`ops/agents/STOP`).", ""]
+    merged = [t for t in tickets if t["state"] == "closed"]
+    lines += [f"## Merged ({len(merged)}/{len(tickets)})", ""]
+    for t in merged:
+        pr = pr_for.get(t["id"])
+        lines.append(f"- {t['id']} {t['title']} (#{t['number']})" + (f" · PR #{pr['number']}" if pr else ""))
+    if blocked:
+        lines += ["", f"## Blocked ({len(blocked)}): need attention before the next phase", ""]
+        for t in blocked:
+            lines.append(f"- {t['id']} {t['title']} (#{t['number']}): see the last runner comment on the issue")
+    open_all = gh_api(f"repos/{REPO}/issues?state=open&per_page=100", paginate=True) or []
+    decisions = [i for i in open_all if not i.get("pull_request") and any(lab["name"] == "decision-needed" for lab in i["labels"])]
+    followups = [i for i in open_all if not i.get("pull_request") and not any(
+        lab["name"] in PHASE_WEEKS or lab["name"] in ("epic", "decision-needed") for lab in i["labels"])]
+    lines += ["", "## Open decisions", ""] + ([f"- #{i['number']} {i['title']}" for i in decisions] or ["- none"])
+    lines += ["", "## Follow-ups outside this phase", ""] + ([f"- #{i['number']} {i['title']}" for i in followups] or ["- none"])
+    try:
+        cost = sum(float(m) for m in re.findall(r"list-cost=\$([0-9.]+)", (LOGS / "runner.log").read_text()))
+        lines += ["", f"Agent usage (list price, Max plan, for scale only): ~${cost:,.0f}."]
+    except Exception:
+        pass
+    lines += ["", "Tests and coverage: see the CI runs on the merged PRs. The next phase starts only when Saurabh says so: "
+              "review this issue, then remove `ops/agents/STOP` (`make agents-resume`) after setting the next phase's "
+              "week labels (`RAAH_PHASE_WEEKS`)."]
+    return "\n".join(lines)
+
+
+def phase_finished(tickets: list[dict], st: dict) -> tuple[bool, list[dict]]:
+    """True when nothing in the phase can make progress: every ticket is closed, or the open ones are
+    blocked / out of retries, or only wait (through their dependencies) on such tickets.
+    Tickets in a failure cool-down still count as able to progress. Returns (finished, stuck tickets)."""
+    entries = st.get("tickets", {})
+    open_t = [t for t in tickets if t["state"] == "open"]
+    if not open_t:
+        return True, []
+    stuck = [t for t in open_t if "blocked" in t["labels"] or entries.get(t["id"], {}).get("status") == "blocked"
+             or (entries.get(t["id"], {}).get("status") == "failed"
+                 and entries.get(t["id"], {}).get("failures", 0) >= MAX_FAILURES)]
+    stuck_ids = {t["id"] for t in stuck}
+    open_ids = {t["id"] for t in open_t}
+    for t in open_t:
+        if t["id"] in stuck_ids:
+            continue
+        # it can still move if all its open dependencies are themselves able to move (not stuck)
+        if not any(d in open_ids for d in t["deps"]):
+            return False, stuck          # ready now or after a retry cool-down
+    # every non-stuck open ticket waits on another open ticket: finished only if those chains end in stuck ones
+    movable = {t["id"] for t in open_t if t["id"] not in stuck_ids and not any(d in open_ids for d in t["deps"])}
+    return (not movable), stuck
+
+
+def end_phase(tickets: list[dict], blocked: list[dict]) -> None:
+    """All phase tickets are closed (or only blocked ones are left): pause cleanly and tell Saurabh once."""
+    title = f"{PHASE_NAME} complete: review before the next phase"
+    if blocked:
+        title = f"{PHASE_NAME} paused: {len(blocked)} blocked ticket(s) need you"
+    done_word = "complete" if not blocked else f"paused with {len(blocked)} blocked"
+    log(f"Phase {PHASE_NAME} {done_word}: writing STOP")
+    STOP.touch()
+    office_event("release-guardian", f"{PHASE_NAME} {done_word} · agents paused", "", waiting=bool(blocked))
+    existing = gh_api(f"repos/{REPO}/issues?state=open&labels=decision-needed&per_page=100", paginate=True) or []
+    if any(i["title"].startswith(PHASE_NAME) for i in existing):
+        return
+    body = phase_summary(tickets, blocked)
+    issue = gh_api(f"repos/{REPO}/issues", "POST", {"title": title, "body": body, "labels": ["decision-needed"]})
+    log(f"opened phase summary issue #{issue['number']}")
+
+
 def main() -> None:
     log(f"runner started (max {MAX_PARALLEL} tickets in parallel, repo {REPO})")
     write_runner_settings()
@@ -572,8 +654,11 @@ def main() -> None:
                     time.sleep(POLL_S)
                     continue
                 cands = [t for t in ready_tickets(tickets, set(busy), load_state()) if not only or t["id"] in only]
-                if not cands and not busy and all(t["state"] == "closed" for t in tickets if not only or t["id"] in only):
-                    log("no open tickets left; idling (new ticket issues will be picked up)")
+                if not cands and not busy and tickets:
+                    finished, stuck = phase_finished(tickets, load_state())
+                    if finished:
+                        end_phase(tickets, stuck)
+                        continue
                 for t in cands[: MAX_PARALLEL - len(busy)]:
                     log(f"picked {t['id']} ({t['title']}) -> {t['owner']}", t["id"])
                     busy[t["id"]] = pool.submit(worker, t)
