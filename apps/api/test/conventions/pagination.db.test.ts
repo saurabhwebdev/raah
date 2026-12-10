@@ -173,3 +173,21 @@ describe('tampered cursor values', () => {
     }
   });
 });
+
+describe('nullable sort columns', () => {
+  it('rejects a nullable sort column as an internal (programmer) error', async () => {
+    const err = await db.pool
+      .withTenant(COMPANY_A, (c) =>
+        paginate(c, {
+          table: 'outlets',
+          columns: ['id', 'number'],
+          sort: [{ column: 'external_code', desc: false }],
+          limit: 5,
+          cursor: null,
+        }),
+      )
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).code).toBe('internal');
+  });
+});

@@ -40,6 +40,9 @@ describe('parseFilters', () => {
     expect(r.where.text).toMatch(/status\s*=\s*ANY\(\$1\)/);
     expect(r.where.values).toEqual([['ready', 'planned']]);
   });
+  it('repeated params are validation_failed, not silently dropped', () => {
+    expect(fields(() => parseFilters(q('status=ready&status=planned'), spec))).toEqual(['status']);
+  });
   it('combines filters with AND, binding every value', () => {
     const r = parseFilters(
       q('status=ready&delivery_date=2026-12-11&depot_id=0b9f3a52-6a58-4c1c-9d0f-2f0b7a5c1111'),

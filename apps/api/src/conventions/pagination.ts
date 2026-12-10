@@ -83,9 +83,21 @@ export async function paginate(client: TenantClient, opts: PaginateOpts) {
       )
     ).rows.map((r: { name: string; type: string }) => [r.name, r.type]),
   );
+  const notNull = new Set<string>(
+    (
+      await client.query(
+        `SELECT attname::text AS name FROM pg_attribute
+          WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped AND attnotnull`,
+        [`public.${table}`],
+      )
+    ).rows.map((r: { name: string }) => r.name),
+  );
   if (!types.size) throw new ApiError('internal', 'Unknown table');
   for (const s of sort)
     if (!types.has(s.column)) throw validationError({ sort: `unknown column ${s.column}` });
+  // Keyset comparisons never match NULL, so a nullable sort column would silently drop rows: programmer error.
+  for (const s of sort)
+    if (!notNull.has(s.column)) throw new ApiError('internal', `Sort column ${s.column} must be NOT NULL`);
   for (const c of columns) if (!types.has(c)) throw new ApiError('internal', 'Unknown column');
 
   const signature = sort.map((s) => `${s.column}${s.desc ? '-' : '+'}`).join(',');

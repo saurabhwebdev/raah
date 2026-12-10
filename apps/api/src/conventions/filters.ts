@@ -56,6 +56,10 @@ export function parseFilters(query: URLSearchParams, spec: FilterSpec): { where:
       errors[name] = 'unknown parameter';
       continue;
     }
+    if (query.getAll(name).length > 1) {
+      errors[name] = 'must not be repeated; use a comma-separated list';
+      continue;
+    }
     const raw = query.get(name) ?? '';
     if (def.type === 'enum') {
       const parts = raw.split(',');
