@@ -43,7 +43,12 @@ describe('idempotency middleware', () => {
     expect(second).toEqual({ status: 201, body: { id: 'order-1', total_paise: 125000 }, replayed: true });
     expect(runs).toBe(1);
     const row = (await db.su.query(`SELECT * FROM idempotency_keys WHERE key = 'k-same'`)).rows[0];
-    expect(row).toMatchObject({ company_id: COMPANY_A, method: 'POST', path: '/orders', response_status: 201 });
+    expect(row).toMatchObject({
+      company_id: COMPANY_A,
+      method: 'POST',
+      path: '/orders',
+      response_status: 201,
+    });
     expect(row.request_hash).toMatch(/^[0-9a-f]{64}$/);
     expect(row.response_body).toEqual({ id: 'order-1', total_paise: 125000 });
   });
@@ -51,7 +56,9 @@ describe('idempotency middleware', () => {
   it('treats JSON key order as the same body', async () => {
     let runs = 0;
     const handler = async () => ({ status: 200, body: { n: ++runs } });
-    await db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-order', { a: 1, b: { x: 1, y: 2 } }), handler));
+    await db.pool.withTenant(COMPANY_A, (c) =>
+      withIdempotency(c, req('k-order', { a: 1, b: { x: 1, y: 2 } }), handler),
+    );
     const r = await db.pool.withTenant(COMPANY_A, (c) =>
       withIdempotency(c, req('k-order', { b: { y: 2, x: 1 }, a: 1 }), handler),
     );
@@ -76,8 +83,13 @@ describe('idempotency middleware', () => {
   it('same key on a different method or path is also a mismatch', async () => {
     const handler = async () => ({ status: 200, body: {} });
     await db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-path'), handler));
-    for (const other of [{ ...req('k-path'), path: '/trips' }, { ...req('k-path'), method: 'PUT' }]) {
-      const err = await db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, other, handler)).catch((e) => e);
+    for (const other of [
+      { ...req('k-path'), path: '/trips' },
+      { ...req('k-path'), method: 'PUT' },
+    ]) {
+      const err = await db.pool
+        .withTenant(COMPANY_A, (c) => withIdempotency(c, other, handler))
+        .catch((e) => e);
       expect(err.code).toBe('idempotency_mismatch');
     }
   });
@@ -86,7 +98,9 @@ describe('idempotency middleware', () => {
     const boom = async () => {
       throw new Error('db down');
     };
-    await expect(db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-fail'), boom))).rejects.toThrow('db down');
+    await expect(
+      db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-fail'), boom)),
+    ).rejects.toThrow('db down');
     expect(await count('k-fail')).toBe(0);
     const r = await db.pool.withTenant(COMPANY_A, (c) =>
       withIdempotency(c, req('k-fail'), async () => ({ status: 200, body: { ok: true } })),
@@ -113,10 +127,14 @@ describe('idempotency middleware', () => {
     let runs = 0;
     const handler = async () => ({ status: 200, body: { n: ++runs } });
     await db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-tenant'), handler));
-    const b = await db.pool.withTenant(COMPANY_B, (c) => withIdempotency(c, req('k-tenant', { other: 1 }), handler));
+    const b = await db.pool.withTenant(COMPANY_B, (c) =>
+      withIdempotency(c, req('k-tenant', { other: 1 }), handler),
+    );
     expect(b.replayed).toBe(false);
     expect(runs).toBe(2);
-    const rows = (await db.su.query(`SELECT company_id FROM idempotency_keys WHERE key = 'k-tenant' ORDER BY 1`)).rows;
+    const rows = (
+      await db.su.query(`SELECT company_id FROM idempotency_keys WHERE key = 'k-tenant' ORDER BY 1`)
+    ).rows;
     expect(rows.map((r) => r.company_id).sort()).toEqual([COMPANY_A, COMPANY_B].sort());
   });
 
@@ -124,7 +142,9 @@ describe('idempotency middleware', () => {
     let runs = 0;
     const handler = async () => ({ status: 200, body: { n: ++runs } });
     await db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-old'), handler));
-    await db.su.query(`UPDATE idempotency_keys SET created_at = now() - interval '25 hours' WHERE key = 'k-old'`);
+    await db.su.query(
+      `UPDATE idempotency_keys SET created_at = now() - interval '25 hours' WHERE key = 'k-old'`,
+    );
     const r = await db.pool.withTenant(COMPANY_A, (c) =>
       withIdempotency(c, req('k-old', { totally: 'different' }), handler),
     );
@@ -135,8 +155,27 @@ describe('idempotency middleware', () => {
   it('still replays at 23 h', async () => {
     const handler = async () => ({ status: 200, body: { n: 1 } });
     await db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-23h'), handler));
-    await db.su.query(`UPDATE idempotency_keys SET created_at = now() - interval '23 hours' WHERE key = 'k-23h'`);
+    await db.su.query(
+      `UPDATE idempotency_keys SET created_at = now() - interval '23 hours' WHERE key = 'k-23h'`,
+    );
     const r = await db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-23h'), handler));
     expect(r.replayed).toBe(true);
+  });
+});
+
+describe('Idempotency-Key format', () => {
+  it('rejects empty, over-long and non-printable keys with validation_failed before touching the table', async () => {
+    for (const key of ['', 'k'.repeat(256), 'has space', 'tab\tkey', 'ключ']) {
+      const err = await db.pool
+        .withTenant(COMPANY_A, (c) =>
+          withIdempotency(c, { key, method: 'POST', path: '/v1/x', body: {} }, async () => ({
+            status: 201,
+            body: {},
+          })),
+        )
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err.code).toBe('validation_failed');
+    }
   });
 });

@@ -30,7 +30,10 @@ const fields = (fn: () => unknown) => {
 
 describe('parseFilters', () => {
   it('no params -> empty where, no sort', () => {
-    expect(parseFilters(q('limit=10&cursor=abc'), spec)).toEqual({ where: { text: 'TRUE', values: [] }, sort: [] });
+    expect(parseFilters(q('limit=10&cursor=abc'), spec)).toEqual({
+      where: { text: 'TRUE', values: [] },
+      sort: [],
+    });
   });
   it('comma list becomes = ANY(array)', () => {
     const r = parseFilters(q('status=ready,planned'), spec);
@@ -38,14 +41,20 @@ describe('parseFilters', () => {
     expect(r.where.values).toEqual([['ready', 'planned']]);
   });
   it('combines filters with AND, binding every value', () => {
-    const r = parseFilters(q('status=ready&delivery_date=2026-12-11&depot_id=0b9f3a52-6a58-4c1c-9d0f-2f0b7a5c1111'), spec);
+    const r = parseFilters(
+      q('status=ready&delivery_date=2026-12-11&depot_id=0b9f3a52-6a58-4c1c-9d0f-2f0b7a5c1111'),
+      spec,
+    );
     expect(r.where.values).toHaveLength(3);
     expect(r.where.text).toMatch(/\$1/);
     expect(r.where.text).toMatch(/\$3/);
     expect(r.where.text).not.toMatch(/2026|0b9f3a52/);
   });
   it('ranges use the configured operator', () => {
-    const r = parseFilters(q('created_after=2026-12-11T00:00:00%2B05:30&created_before=2026-12-12T00:00:00%2B05:30'), spec);
+    const r = parseFilters(
+      q('created_after=2026-12-11T00:00:00%2B05:30&created_before=2026-12-12T00:00:00%2B05:30'),
+      spec,
+    );
     expect(r.where.text).toMatch(/created_at\s*>=\s*\$1/);
     expect(r.where.text).toMatch(/created_at\s*<\s*\$2/);
   });

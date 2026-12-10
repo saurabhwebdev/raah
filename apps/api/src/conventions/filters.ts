@@ -31,8 +31,11 @@ function valid(def: FilterDef, v: string): boolean {
     case 'uuid':
       return UUID.test(v);
     case 'date':
-      return DATE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) &&
-        new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
+      return (
+        DATE.test(v) &&
+        !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) &&
+        new Date(`${v}T00:00:00Z`).toISOString().startsWith(v)
+      );
     case 'timestamp':
       return TS.test(v) && !Number.isNaN(Date.parse(v.replace(' ', 'T')));
     default:
@@ -89,5 +92,8 @@ export function parseFilters(query: URLSearchParams, spec: FilterSpec): { where:
   }
 
   if (Object.keys(errors).length) throw validationError(errors);
-  return { where: { text: clauses.length ? clauses.map((c) => `(${c})`).join(' AND ') : 'TRUE', values }, sort };
+  return {
+    where: { text: clauses.length ? clauses.map((c) => `(${c})`).join(' AND ') : 'TRUE', values },
+    sort,
+  };
 }

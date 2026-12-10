@@ -19,7 +19,9 @@ describe('error format', () => {
   it.each(Object.entries(CODES))('%s maps to HTTP %i with the documented body', (code, status) => {
     const r = errorResponse(new ApiError(code as never, 'msg', { a: 1 }), 'req_abc12345');
     expect(r.status).toBe(status);
-    expect(r.body).toEqual({ error: { code, message: 'msg', details: { a: 1 }, request_id: 'req_abc12345' } });
+    expect(r.body).toEqual({
+      error: { code, message: 'msg', details: { a: 1 }, request_id: 'req_abc12345' },
+    });
   });
 
   it('defaults details to an empty object', () => {
@@ -52,8 +54,11 @@ describe('request ids', () => {
     expect(resolveRequestId({ 'x-request-id': 'req_client-supplied-1' })).toBe('req_client-supplied-1');
   });
 
-  it.each(['', 'x'.repeat(200), 'has space', 'new\nline', '<script>'])('replaces a bad incoming id %j', (bad) => {
-    const id = resolveRequestId({ 'x-request-id': bad });
-    expect(id).toMatch(/^req_[A-Za-z0-9]{8,}$/);
-  });
+  it.each(['', 'x'.repeat(200), 'has space', 'new\nline', '<script>'])(
+    'replaces a bad incoming id %j',
+    (bad) => {
+      const id = resolveRequestId({ 'x-request-id': bad });
+      expect(id).toMatch(/^req_[A-Za-z0-9]{8,}$/);
+    },
+  );
 });

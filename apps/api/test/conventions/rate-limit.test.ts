@@ -16,7 +16,8 @@ const setup = () => {
 describe('rate limiting', () => {
   it('allows 600 requests per minute per API key then blocks with Retry-After', () => {
     const { rl, advance } = setup();
-    for (let i = 0; i < 600; i++) expect(rl.check({ kind: 'api_key', id: 'k1', write: false }).allowed).toBe(true);
+    for (let i = 0; i < 600; i++)
+      expect(rl.check({ kind: 'api_key', id: 'k1', write: false }).allowed).toBe(true);
     const d = rl.check({ kind: 'api_key', id: 'k1', write: false });
     expect(d.allowed).toBe(false);
     if (!d.allowed) {
@@ -30,13 +31,15 @@ describe('rate limiting', () => {
 
   it('limits users to 120 writes per minute', () => {
     const { rl } = setup();
-    for (let i = 0; i < 120; i++) expect(rl.check({ kind: 'user', id: 'u1', write: true }).allowed).toBe(true);
+    for (let i = 0; i < 120; i++)
+      expect(rl.check({ kind: 'user', id: 'u1', write: true }).allowed).toBe(true);
     expect(rl.check({ kind: 'user', id: 'u1', write: true }).allowed).toBe(false);
   });
 
   it('does not count user reads against the write budget', () => {
     const { rl } = setup();
-    for (let i = 0; i < 500; i++) expect(rl.check({ kind: 'user', id: 'u1', write: false }).allowed).toBe(true);
+    for (let i = 0; i < 500; i++)
+      expect(rl.check({ kind: 'user', id: 'u1', write: false }).allowed).toBe(true);
     expect(rl.check({ kind: 'user', id: 'u1', write: true }).allowed).toBe(true);
   });
 

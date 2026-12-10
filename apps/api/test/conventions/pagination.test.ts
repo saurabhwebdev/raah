@@ -49,7 +49,10 @@ describe('cursor', () => {
 describe('toPage', () => {
   const rows = [1, 2, 3, 4].map((n) => ({ id: `id${n}`, created_at: `t${n}` }));
   it('returns next_cursor null on the last page', () => {
-    expect(toPage(rows.slice(0, 2), 2, ['created_at', 'id'])).toEqual({ data: rows.slice(0, 2), next_cursor: null });
+    expect(toPage(rows.slice(0, 2), 2, ['created_at', 'id'])).toEqual({
+      data: rows.slice(0, 2),
+      next_cursor: null,
+    });
   });
   it('takes limit+1 rows, drops the extra and cursors on the last returned row', () => {
     const p = toPage(rows.slice(0, 3), 2, ['created_at', 'id']);

@@ -7,14 +7,15 @@
 //   A cursor from a different sort is rejected with validation_failed.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ApiError } from '../../src/conventions/errors';
-import { paginate } from '../../src/conventions/pagination';
+import { encodeCursor, paginate } from '../../src/conventions/pagination';
 import { COMPANY_A, COMPANY_B, createTestDb, type TestDb } from '../helpers/db';
 
 let db: TestDb;
 beforeAll(async () => {
   db = await createTestDb('page');
   // 25 outlets for A; created_at shared by groups of 5 so the id tiebreaker matters. B has 3 that must never show.
-  for (let i = 1; i <= 25; i++) await insertOutlet(COMPANY_A, `A-${String(i).padStart(3, '0')}`, Math.ceil(i / 5));
+  for (let i = 1; i <= 25; i++)
+    await insertOutlet(COMPANY_A, `A-${String(i).padStart(3, '0')}`, Math.ceil(i / 5));
   for (let i = 1; i <= 3; i++) await insertOutlet(COMPANY_B, `B-${i}`, 1);
 });
 afterAll(async () => {
@@ -30,7 +31,12 @@ const insertOutlet = (company: string, number: string, group: number) =>
   );
 
 type Row = { id: string; number: string };
-const page = (limit: number, cursor: string | null, desc = true, where?: { text: string; values: unknown[] }) =>
+const page = (
+  limit: number,
+  cursor: string | null,
+  desc = true,
+  where?: { text: string; values: unknown[] },
+) =>
   db.pool.withTenant(COMPANY_A, (c) =>
     paginate(c, {
       table: 'outlets',
@@ -62,7 +68,10 @@ describe('cursor pagination', () => {
     expect(new Set(seen).size).toBe(25);
     expect(seen.every((n) => n.startsWith('A-'))).toBe(true); // tenant B never leaks
     const truth = (
-      await db.su.query(`SELECT number FROM outlets WHERE company_id = $1 ORDER BY created_at DESC, id DESC`, [COMPANY_A])
+      await db.su.query(
+        `SELECT number FROM outlets WHERE company_id = $1 ORDER BY created_at DESC, id DESC`,
+        [COMPANY_A],
+      )
     ).rows.map((r) => r.number);
     expect(seen).toEqual(truth);
   });
@@ -70,7 +79,9 @@ describe('cursor pagination', () => {
   it('ascending sort works too', async () => {
     const seen = await walk(10, undefined, false);
     const truth = (
-      await db.su.query(`SELECT number FROM outlets WHERE company_id = $1 ORDER BY created_at, id`, [COMPANY_A])
+      await db.su.query(`SELECT number FROM outlets WHERE company_id = $1 ORDER BY created_at, id`, [
+        COMPANY_A,
+      ])
     ).rows.map((r) => r.number);
     expect(seen).toEqual(truth);
   });
@@ -85,12 +96,14 @@ describe('cursor pagination', () => {
 
   it('is stable under inserts: rows added newer than the cursor appear on no later page, nothing is skipped or repeated', async () => {
     const before = (
-      await db.su.query(`SELECT number FROM outlets WHERE company_id = $1 ORDER BY created_at DESC, id DESC`, [COMPANY_A])
+      await db.su.query(
+        `SELECT number FROM outlets WHERE company_id = $1 ORDER BY created_at DESC, id DESC`,
+        [COMPANY_A],
+      )
     ).rows.map((r) => r.number);
     const seen = await walk(6, async () => {
       // newest-first listing: these land at the very top, i.e. before the cursor. OFFSET paging would shift every row.
       for (let i = 1; i <= 4; i++) await insertOutlet(COMPANY_A, `NEW-${i}`, 99);
-      // and an insert in the middle of the not-yet-read range, which a later page may legitimately include
     });
     expect(new Set(seen).size).toBe(seen.length); // no duplicates
     expect(seen.filter((n) => !n.startsWith('NEW-'))).toEqual(before); // nothing skipped, order preserved
@@ -99,7 +112,9 @@ describe('cursor pagination', () => {
 
   it('is stable under inserts landing after the cursor: no duplicates, no skips of pre-existing rows', async () => {
     const before = (
-      await db.su.query(`SELECT number FROM outlets WHERE company_id = $1 ORDER BY created_at ASC, id ASC`, [COMPANY_A])
+      await db.su.query(`SELECT number FROM outlets WHERE company_id = $1 ORDER BY created_at ASC, id ASC`, [
+        COMPANY_A,
+      ])
     ).rows.map((r) => r.number);
     const seen = await walk(
       6,
@@ -141,5 +156,20 @@ describe('cursor pagination', () => {
       .catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((await db.su.query(`SELECT count(*) FROM outlets`)).rows[0].count).not.toBe('0');
+  });
+});
+
+describe('tampered cursor values', () => {
+  it('a correctly shaped cursor with unparsable values is validation_failed with fields.cursor, not a 500', async () => {
+    const sig = 'created_at-,id-';
+    for (const vals of [
+      ['garbage', 'x'],
+      ['2026-12-10T04:00:00.000Z', 'not-a-uuid'],
+    ]) {
+      const err = await page(5, encodeCursor([sig, ...vals])).catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err.code).toBe('validation_failed');
+      expect(err.details.fields.cursor).toBeDefined();
+    }
   });
 });

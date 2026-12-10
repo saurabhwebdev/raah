@@ -32,7 +32,9 @@ export async function createTestDb(tag: string): Promise<TestDb> {
   const c = new pg.Client({ connectionString: admin });
   await c.connect();
   await c.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-  await c.query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`).catch(() => c.query(`CREATE DATABASE ${dbName}`));
+  await c
+    .query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`)
+    .catch(() => c.query(`CREATE DATABASE ${dbName}`));
   await c.query(`DROP ROLE IF EXISTS ${loginRole}`);
   await c.query(`CREATE ROLE ${loginRole} LOGIN PASSWORD '${loginPw}'`);
   await c.end();

@@ -14,7 +14,8 @@ export function decodeCursor(cursor: string): string[] {
   try {
     if (!/^[A-Za-z0-9_-]+$/.test(cursor)) throw new Error('chars');
     const v: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-    if (!Array.isArray(v) || v.length === 0 || !v.every((x) => typeof x === 'string')) throw new Error('shape');
+    if (!Array.isArray(v) || v.length === 0 || !v.every((x) => typeof x === 'string'))
+      throw new Error('shape');
     return v as string[];
   } catch {
     throw validationError({ cursor: 'invalid cursor' });
@@ -83,7 +84,8 @@ export async function paginate(client: TenantClient, opts: PaginateOpts) {
     ).rows.map((r: { name: string; type: string }) => [r.name, r.type]),
   );
   if (!types.size) throw new ApiError('internal', 'Unknown table');
-  for (const s of sort) if (!types.has(s.column)) throw validationError({ sort: `unknown column ${s.column}` });
+  for (const s of sort)
+    if (!types.has(s.column)) throw validationError({ sort: `unknown column ${s.column}` });
   for (const c of columns) if (!types.has(c)) throw new ApiError('internal', 'Unknown column');
 
   const signature = sort.map((s) => `${s.column}${s.desc ? '-' : '+'}`).join(',');
@@ -115,8 +117,23 @@ export async function paginate(client: TenantClient, opts: PaginateOpts) {
   const sql =
     `SELECT ${[...columns, ...keyAliases].join(', ')} FROM ${table} WHERE ${conds.join(' AND ')} ` +
     `ORDER BY ${sort.map((s) => `${s.column} ${s.desc ? 'DESC' : 'ASC'}`).join(', ')} LIMIT $${params.length}`;
-  const rows = (await client.query(sql, params)).rows as Record<string, unknown>[];
-  const page = toPage(rows, limit, sort.map((_, i) => `__k${i}`), [signature]);
+  let rows: Record<string, unknown>[];
+  try {
+    rows = (await client.query(sql, params)).rows as Record<string, unknown>[];
+  } catch (err) {
+    // SQLSTATE class 22 (data exception) from a cursor value that does not fit the column type: client error.
+    const code = (err as { code?: unknown }).code;
+    if (opts.cursor && typeof code === 'string' && code.startsWith('22')) {
+      throw validationError({ cursor: 'invalid cursor' });
+    }
+    throw err;
+  }
+  const page = toPage(
+    rows,
+    limit,
+    sort.map((_, i) => `__k${i}`),
+    [signature],
+  );
   const strip = (r: Record<string, unknown>) => {
     const o = { ...r };
     sort.forEach((_, i) => delete o[`__k${i}`]);

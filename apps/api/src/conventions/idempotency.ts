@@ -1,7 +1,7 @@
 // Idempotency-Key middleware backed by the idempotency_keys table (RLS: per company). Keys live 24 h.
 import { createHash } from 'node:crypto';
 import type { TenantClient } from '../../../../packages/db/src/tenancy';
-import { ApiError } from './errors';
+import { ApiError, validationError } from './errors';
 
 export interface IdempotentRequest {
   key: string;
@@ -26,9 +26,16 @@ function canonical(v: unknown): unknown {
   return v;
 }
 export const hashBody = (body: unknown) =>
-  createHash('sha256').update(JSON.stringify(canonical(body ?? null))).digest('hex');
+  createHash('sha256')
+    .update(JSON.stringify(canonical(body ?? null)))
+    .digest('hex');
+
+const KEY_FORMAT = /^[\x21-\x7e]{1,255}$/; // printable ASCII, no spaces; keeps the btree row small
 
 /**
+ * `req.body` and the handler's response body must already be JSON-safe (money bigint paise serialised to
+ * strings/numbers by the caller): JSON.stringify throws on bigint.
+ *
  * Must run inside the caller's tenant transaction: the key row is claimed first (a concurrent request with the
  * same key blocks on the unique index until we commit, then replays), the handler runs, and the response is
  * stored in the same transaction. If the handler throws, the transaction rolls back and the key stays usable.
@@ -38,6 +45,9 @@ export async function withIdempotency(
   req: IdempotentRequest,
   handler: () => Promise<StoredResponse>,
 ): Promise<StoredResponse & { replayed: boolean }> {
+  if (!KEY_FORMAT.test(req.key)) {
+    throw validationError({ 'idempotency-key': 'must be 1-255 printable ASCII characters' });
+  }
   const hash = hashBody(req.body);
   await client.query(
     `DELETE FROM idempotency_keys WHERE key = $1 AND created_at < now() - interval '24 hours'`,
