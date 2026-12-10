@@ -515,13 +515,8 @@ describeL('every table', () => {
 
   // Every table raah_app can touch, in every schema, must have RLS or be on this explicit allow-list of global
   // tables. A new table that misses RLS fails here instead of escaping the tenant-leak suite.
-  // TODO(#49: restrict raah_app on auth.* by giving Better Auth its own role or narrowing the grants; blocks F-05 #6):
-  // auth.* currently has full DML with no RLS, so any tenant transaction can read every user/session/account.
+  // auth.* is NOT allow-listed: raah_app has no privileges there (F-04b, #49); Better Auth uses raah_auth.
   const GLOBAL_NO_RLS = new Set([
-    'auth.user',
-    'auth.session',
-    'auth.account',
-    'auth.verification',
     'public.spatial_ref_sys', // PostGIS reference data, not tenant data
     'public.geography_columns', // PostGIS catalog views
     'public.geometry_columns',
@@ -541,9 +536,119 @@ describeL('every table', () => {
     // the allow-list must not go stale
     const seen = new Set(rows.map((r) => r.t));
     expect(
-      [...GLOBAL_NO_RLS].filter(
-        (t) => !seen.has(t) && !t.startsWith('auth.') && t !== 'public.spatial_ref_sys',
-      ),
+      [...GLOBAL_NO_RLS].filter((t) => !seen.has(t) && t !== 'public.spatial_ref_sys'),
     ).toEqual([]);
+  });
+});
+
+// F-04b (#49): Better Auth gets its own role (raah_auth); raah_app must not touch auth.* at all.
+const AUTH_TABLES = ['user', 'session', 'account', 'verification'];
+
+describeL('raah_app has no access to auth.*', () => {
+  it.each(AUTH_TABLES)('SELECT from auth.%s inside withTenant fails with permission denied', async (t) => {
+    await expect(as(A, (c) => c.query(`SELECT * FROM auth.${ident(t)}`))).rejects.toThrow(/permission denied/);
+  });
+
+  it.each(AUTH_TABLES)('INSERT/UPDATE/DELETE on auth.%s inside withTenant fail with permission denied', async (t) => {
+    for (const sql of [
+      `INSERT INTO auth.${ident(t)} DEFAULT VALUES`,
+      `UPDATE auth.${ident(t)} SET id = id`,
+      `DELETE FROM auth.${ident(t)}`,
+      `TRUNCATE auth.${ident(t)}`,
+    ]) {
+      await expect(as(A, (c) => c.query(sql)), sql).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it('the catalog shows no privilege of any kind for raah_app on any auth table or column', async () => {
+    const { rows } = await su.query(
+      `SELECT c.relname,
+              has_table_privilege('raah_app', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS tbl,
+              has_any_column_privilege('raah_app', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES') AS col
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'auth' AND c.relkind IN ('r','p','v','m','f')`,
+    );
+    expect(rows.map((r) => r.relname).sort()).toEqual(expect.arrayContaining([...AUTH_TABLES].sort()));
+    expect(rows.filter((r) => r.tbl || r.col).map((r) => r.relname)).toEqual([]);
+  });
+
+  it('raah_app has no CREATE on schema auth', async () => {
+    const r = await su.query(`SELECT has_schema_privilege('raah_app', 'auth', 'CREATE') AS c`);
+    expect(r.rows[0].c).toBe(false);
+  });
+});
+
+describeL('the Better Auth role (raah_auth)', () => {
+  // run a callback as raah_auth in a rolled-back transaction on a superuser connection
+  const asAuth = async <T>(fn: (c: pg.Client) => Promise<T>): Promise<T> => {
+    await su.query('BEGIN');
+    try {
+      await su.query('SET LOCAL ROLE raah_auth');
+      return await fn(su);
+    } finally {
+      await su.query('ROLLBACK');
+    }
+  };
+
+  it('exists, is NOLOGIN-or-login but not superuser / BYPASSRLS / CREATEROLE, and is distinct from raah_app', async () => {
+    const r = await su.query(
+      `SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = 'raah_auth'`,
+    );
+    expect(r.rows).toEqual([{ rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false }]);
+    const m = await su.query(
+      `SELECT pg_has_role('raah_auth', 'raah_app', 'MEMBER') AS a, pg_has_role('raah_app', 'raah_auth', 'MEMBER') AS b`,
+    );
+    expect(m.rows[0]).toEqual({ a: false, b: false });
+  });
+
+  it('can read and write auth.* (user, session, account, verification)', async () => {
+    await asAuth(async (c) => {
+      await c.query(`INSERT INTO auth."user" (id, name, email) VALUES ('u-f04b', 'Test', 'f04b@example.test')`);
+      const u = await c.query(`SELECT id FROM auth."user" WHERE id = 'u-f04b'`);
+      expect(u.rows).toHaveLength(1);
+      await c.query(`UPDATE auth."user" SET name = 'Renamed' WHERE id = 'u-f04b'`);
+      await c.query(
+        `INSERT INTO auth.session (id, token, "userId", "expiresAt") VALUES ('s-f04b', 't-f04b', 'u-f04b', now() + interval '1 day')`,
+      );
+      await c.query(
+        `INSERT INTO auth.account (id, "accountId", "providerId", "userId") VALUES ('a-f04b', 'x', 'credential', 'u-f04b')`,
+      );
+      await c.query(
+        `INSERT INTO auth.verification (id, identifier, value, "expiresAt") VALUES ('v-f04b', 'i', 'v', now() + interval '1 day')`,
+      );
+      for (const t of AUTH_TABLES) await c.query(`SELECT count(*) FROM auth.${ident(t)}`);
+      await c.query(`DELETE FROM auth.verification WHERE id = 'v-f04b'`);
+      await c.query(`DELETE FROM auth.session WHERE id = 's-f04b'`);
+      await c.query(`DELETE FROM auth.account WHERE id = 'a-f04b'`);
+      await c.query(`DELETE FROM auth."user" WHERE id = 'u-f04b'`);
+    });
+  });
+
+  it('has no privileges on tenant tables such as outlets, companies, events', async () => {
+    for (const t of ['outlets', 'companies', 'events', 'depots']) {
+      await expect(asAuth((c) => c.query(`SELECT * FROM public.${ident(t)}`)), t).rejects.toThrow(
+        /permission denied/,
+      );
+    }
+  });
+
+  it('has no privilege on any public table or column, per the catalog', async () => {
+    const { rows } = await su.query(
+      `SELECT n.nspname || '.' || c.relname AS t
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f')
+          AND has_any_column_privilege('raah_auth', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+          AND c.relname NOT IN ('spatial_ref_sys','geography_columns','geometry_columns')`,
+    );
+    expect(rows.map((r) => r.t)).toEqual([]);
+  });
+
+  it('has no TRUNCATE on auth.* (least privilege)', async () => {
+    const r = await su.query(
+      `SELECT bool_or(has_table_privilege('raah_auth', format('auth.%I', t), 'TRUNCATE')) AS x
+         FROM unnest($1::text[]) t`,
+      [AUTH_TABLES],
+    );
+    expect(r.rows[0].x).toBe(false);
   });
 });
