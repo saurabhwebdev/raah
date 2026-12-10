@@ -5,7 +5,7 @@ import cookie from '@fastify/cookie';
 import { timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fromHook, type OfficeEvent } from './events.js';
+import { Deduper, fromHook, type OfficeEvent } from './events.js';
 import { applyEvent, createState, setTitles, tick, type OfficeState } from './state.js';
 import { DemoSimulator, DEMO_DECISION } from './demo.js';
 import { fetchGithub, loadToken } from './github.js';
@@ -79,7 +79,9 @@ export async function buildApp(
     }, 250);
   };
 
+  const dedupe = new Deduper();
   const ingest = (ev: OfficeEvent) => {
+    if (!ev.demo && dedupe.isDuplicate(ev)) return;
     applyEvent(ev.demo ? demo : live, ev);
     void store.save(ev);
     broadcast();

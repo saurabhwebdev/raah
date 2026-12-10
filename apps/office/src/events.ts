@@ -135,3 +135,34 @@ export function fromHook(
     data,
   };
 }
+
+/**
+ * Drops repeats of the same hook event. Agents started by the runner get the office hooks both from the
+ * project settings and from the runner's --settings file, so every event can arrive twice.
+ */
+export class Deduper {
+  private seen = new Map<string, number>();
+  constructor(private windowMs = 5000) {}
+  key(ev: OfficeEvent): string {
+    return JSON.stringify([
+      ev.session,
+      ev.role,
+      ev.kind,
+      ev.tool,
+      ev.file,
+      ev.summary,
+      ev.data.command,
+      ev.data.tests,
+    ]);
+  }
+  isDuplicate(ev: OfficeEvent, nowMs = Date.parse(ev.ts)): boolean {
+    if (ev.kind === 'RunnerPhase') return false; // runner events are sent once
+    const k = this.key(ev);
+    const last = this.seen.get(k);
+    this.seen.set(k, nowMs);
+    if (this.seen.size > 2000) {
+      for (const [key, t] of this.seen) if (nowMs - t > this.windowMs) this.seen.delete(key);
+    }
+    return last !== undefined && nowMs - last < this.windowMs;
+  }
+}
