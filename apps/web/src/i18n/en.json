@@ -2,7 +2,6 @@
   "app.name": "Raah",
   "common.retry": "Retry",
   "common.loading": "Loading…",
-  "common.sign_out": "Sign out",
   "empty.default_title": "Nothing here yet",
   "empty.default_body": "Add your first item to get started.",
   "error.default_title": "Something went wrong",

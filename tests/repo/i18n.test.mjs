@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { p } from './_helpers.mjs';
+import { scanSource } from './i18n-scan.mjs';
 
 const src = p('apps', 'web', 'src');
 const walk = (d) =>
@@ -25,22 +26,9 @@ test('web shell has translation file and components exist', () => {
   }
 });
 
-test('no hard-coded UI strings in JSX text or text-bearing attributes', () => {
+test('no hard-coded UI strings in .tsx (AST scan)', () => {
   assert.ok(tsx.length > 0, 'no .tsx files in apps/web/src yet');
-  const offenders = [];
-  for (const f of tsx) {
-    const s = readFileSync(f, 'utf8');
-    // JSX text node containing letters: >Some text<  (expressions {…} are fine)
-    for (const m of s.matchAll(/>\s*([^<>{}\n]*[A-Za-z]{2,}[^<>{}\n]*)\s*</g)) {
-      // skip generics / comparison in TS code: require the match to follow a JSX tag-ish char
-      const before = s.slice(Math.max(0, m.index - 40), m.index + 1);
-      if (/<[A-Za-z][\w.]*(\s[^>]*)?>$/.test(before) || /<\/?[A-Za-z][\w.]*>$/.test(before))
-        offenders.push(`${f}: text "${m[1].trim()}"`);
-    }
-    for (const m of s.matchAll(/\b(?:title|placeholder|aria-label|alt|label)="([^"]*[A-Za-z]{2,}[^"]*)"/g)) {
-      offenders.push(`${f}: attribute "${m[0]}"`);
-    }
-  }
+  const offenders = tsx.flatMap((f) => scanSource(readFileSync(f, 'utf8'), f));
   assert.deepEqual(offenders, [], `hard-coded UI strings:\n${offenders.join('\n')}`);
 });
 
@@ -61,9 +49,20 @@ test('every t("key") used in code exists in en.json', () => {
   assert.deepEqual(missing, [], `missing i18n keys:\n${missing.join('\n')}`);
 });
 
-test('en.json keys are lower snake/dotted and have no duplicates of placeholders mismatch', () => {
+test('en.json keys are well-formed, placeholders well-formed, and every key is used', () => {
   const enPath = join(src, 'i18n', 'en.json');
   assert.ok(existsSync(enPath), 'en.json missing');
   const en = JSON.parse(readFileSync(enPath, 'utf8'));
-  for (const k of Object.keys(en)) assert.match(k, /^[a-z0-9_]+(\.[a-z0-9_]+)+$/, k);
+  for (const [k, v] of Object.entries(en)) {
+    assert.match(k, /^[a-z0-9_]+(\.[a-z0-9_]+)+$/, k);
+    assert.equal(v.replace(/\{\w+\}/g, '').match(/[{}]/), null, `malformed placeholder in ${k}`);
+  }
+  const used = new Set();
+  for (const f of code) {
+    const s = readFileSync(f, 'utf8');
+    for (const m of s.matchAll(/\bt\(\s*['"]([\w.-]+)['"]/g)) used.add(m[1]);
+    for (const m of s.matchAll(/labelKey:\s*['"]([\w.-]+)['"]/g)) used.add(m[1]);
+  }
+  const unused = Object.keys(en).filter((k) => !used.has(k));
+  assert.deepEqual(unused, [], `unused i18n keys:\n${unused.join('\n')}`);
 });

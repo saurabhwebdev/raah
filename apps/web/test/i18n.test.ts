@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import en from '../src/i18n/en.json';
-import { t, hasKey } from '../src/i18n';
+import { t, hasKey, interpolate } from '../src/i18n';
 
 describe('i18n runtime', () => {
   it('translation file is a flat map of non-empty strings', () => {
@@ -10,6 +10,11 @@ describe('i18n runtime', () => {
       expect(typeof v, k).toBe('string');
       expect((v as string).trim(), k).not.toBe('');
     }
+  });
+
+  it('does not resolve inherited property names as params', () => {
+    expect(interpolate('a {constructor} {toString} b', {})).toBe('a {constructor} {toString} b');
+    expect(interpolate('a {id} b', { id: 7 })).toBe('a 7 b');
   });
 
   it('looks up a key', () => {
