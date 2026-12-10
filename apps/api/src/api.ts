@@ -4,10 +4,12 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { betterAuth } from 'better-auth';
-import { emailOTP } from 'better-auth/plugins';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
+import { bearer, emailOTP, phoneNumber } from 'better-auth/plugins';
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
 import pg from 'pg';
 import { createTenantPool, type TenantClient } from '@raah/db';
+import type { SmsProvider } from '@raah/domain';
 
 export interface ApiOptions {
   /** LOGIN role that is only a member of raah_app (same as createTenantPool). */
@@ -17,7 +19,24 @@ export interface ApiOptions {
   secret: string;
   baseUrl: string;
   sendEmailOtp: (m: { email: string; otp: string; type: string }) => Promise<void>;
+  /** Delivers driver login OTPs (build pack 06 SmsProvider); the real provider is chosen by the caller. */
+  smsProvider?: SmsProvider;
 }
+
+// Driver OTP policy (F-06). Numbers only: no sign-up through OTP, 5 wrong codes lock, sends are rate limited.
+// v1 is India-only: one canonical spelling (+91 and a 10-digit mobile starting 6-9) is accepted, anything else is
+// refused before Better Auth sees it, so a foreign number can never alias an Indian driver's number.
+const E164 = /^\+91[6-9][0-9]{9}$/;
+const OTP_ATTEMPTS = 5;
+const OTP_TTL_SECONDS = 300;
+const SEND_LIMITS = [
+  { windowMs: 60_000, max: 5 }, // per number per minute
+  { windowMs: 3_600_000, max: 20 }, // and per hour
+];
+// Number lockout: 5 wrong verifies lock the NUMBER (send-otp and verify both refused) for 30 minutes, so asking
+// for a new code cannot reset the guess counter.
+const LOCK_FAILS = OTP_ATTEMPTS;
+const LOCK_MS = 30 * 60_000;
 
 type Role = 'owner' | 'admin' | 'dispatcher' | 'accountant' | 'driver' | 'viewer';
 interface Membership {
@@ -84,6 +103,35 @@ export function createApi(opts: ApiOptions): {
   appPool.on('error', () => {});
   const tenants = createTenantPool(opts.databaseUrl);
 
+  // Sliding-window send log per number. In-memory: correct for one API process; move to the database if the API
+  // is ever run as several instances (tracked in the F-06 PR notes).
+  const sends = new Map<string, number[]>();
+  function allowSend(phone: string): boolean {
+    const now = Date.now();
+    const longest = Math.max(...SEND_LIMITS.map((l) => l.windowMs));
+    const log = (sends.get(phone) ?? []).filter((t) => now - t < longest);
+    const blocked = SEND_LIMITS.some((l) => log.filter((t) => now - t < l.windowMs).length >= l.max);
+    if (!blocked) log.push(now);
+    if (log.length) sends.set(phone, log);
+    else sends.delete(phone);
+    return !blocked;
+  }
+
+  // Wrong-verify counter and lock per number (same single-instance caveat as `sends`). Attempts are counted before
+  // Better Auth checks the code and forgiven after a success, so parallel guesses cannot slip past the count.
+  const fails = new Map<string, { n: number; lockedUntil: number }>();
+  const lockedUntil = (phone: string): number => {
+    const f = fails.get(phone);
+    if (f && f.lockedUntil && f.lockedUntil <= Date.now()) fails.delete(phone);
+    return fails.get(phone)?.lockedUntil ?? 0;
+  };
+  function countAttempt(phone: string) {
+    const f = fails.get(phone) ?? { n: 0, lockedUntil: 0 };
+    f.n += 1;
+    if (f.n >= LOCK_FAILS) f.lockedUntil = Date.now() + LOCK_MS;
+    fails.set(phone, f);
+  }
+
   const auth = betterAuth({
     database: authPool,
     secret: opts.secret,
@@ -93,7 +141,71 @@ export function createApi(opts: ApiOptions): {
     // support tooling), never by an anonymous request: avoids pre-hijack of invited emails and account enumeration.
     emailAndPassword: { enabled: true, disableSignUp: true },
     advanced: { defaultCookieAttributes: { httpOnly: true, sameSite: 'lax' } },
+    hooks: {
+      // Driver phone login: only active drivers' numbers may request or verify an OTP (so OTP never signs anyone
+      // up), and sends are rate limited per number. Runs before Better Auth stores or sends anything.
+      before: createAuthMiddleware(async (ctx) => {
+        // Drivers sign in by OTP only: every other phone-number endpoint (password sign-in, password reset, ...)
+        // would skip the checks below, so it is refused outright.
+        if (
+          ctx.path.includes('phone-number') &&
+          ctx.path !== '/phone-number/send-otp' &&
+          ctx.path !== '/phone-number/verify'
+        ) {
+          throw new APIError('NOT_FOUND', { message: 'Not found' });
+        }
+        if (ctx.path !== '/phone-number/send-otp' && ctx.path !== '/phone-number/verify') return;
+        if ((ctx.body as { updatePhoneNumber?: unknown } | undefined)?.updatePhoneNumber) {
+          throw new APIError('BAD_REQUEST', { message: 'Changing a phone number is not supported' });
+        }
+        const phone = (ctx.body as { phoneNumber?: unknown } | undefined)?.phoneNumber;
+        if (typeof phone !== 'string' || !E164.test(phone)) {
+          throw new APIError('BAD_REQUEST', { message: 'Invalid phone number' });
+        }
+        const ok = (await authPool.query('SELECT app.driver_phone_allowed($1) AS ok', [phone])).rows[0]?.ok;
+        if (ok !== true) throw new APIError('BAD_REQUEST', { message: 'This number cannot sign in' });
+        if (lockedUntil(phone) > Date.now()) {
+          throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many wrong codes, try again later' });
+        }
+        if (ctx.path === '/phone-number/verify') {
+          // Only count guesses while a code is pending for this number, so a stranger cannot lock a driver out
+          // by calling verify when no code was requested.
+          const log = sends.get(phone) ?? [];
+          if (!log.some((t) => Date.now() - t < OTP_TTL_SECONDS * 1000)) {
+            throw new APIError('BAD_REQUEST', { message: 'Invalid code' });
+          }
+          countAttempt(phone);
+        }
+        if (ctx.path === '/phone-number/send-otp' && !allowSend(phone)) {
+          throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many codes requested, try again later' });
+        }
+      }),
+      after: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== '/phone-number/verify') return;
+        const phone = (ctx.body as { phoneNumber?: unknown } | undefined)?.phoneNumber;
+        if (typeof phone === 'string' && !(ctx.context.returned instanceof Error)) fails.delete(phone);
+      }),
+    },
     plugins: [
+      bearer(),
+      phoneNumber({
+        otpLength: 6,
+        expiresIn: OTP_TTL_SECONDS,
+        allowedAttempts: OTP_ATTEMPTS,
+        phoneNumberValidator: (p) => E164.test(p),
+        sendOTP: async ({ phoneNumber: to, code }) => {
+          if (!opts.smsProvider) throw new Error('no SMS provider configured');
+          await opts.smsProvider.send(to, `${code} is your Raah login code. It expires in 5 minutes.`);
+        },
+        // The hook above guarantees the number belongs to a driver, so creating the user here is not an open sign-up.
+        signUpOnVerification: {
+          getTempEmail: (p) => `${p.replace(/\D/g, '')}@driver.raah.invalid`,
+          getTempName: (p) => p,
+        },
+        callbackOnVerification: async ({ phoneNumber: p, user }) => {
+          await authPool.query('SELECT app.link_driver_user($1, $2)', [p, user.id]);
+        },
+      }),
       emailOTP({
         disableSignUp: true,
         sendVerificationOTP: ({ email, otp, type }) => opts.sendEmailOtp({ email, otp, type }),

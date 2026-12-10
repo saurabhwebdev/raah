@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createApp } from './app';
 import { createApi } from './api';
 import { createProbes } from './probes';
+import { ConsoleSmsProvider, type SmsProvider } from '@raah/domain';
 
 const port = Number(process.env.PORT ?? 3010);
 const health = createApp(createProbes());
@@ -11,6 +12,17 @@ function baseUrl(): string {
   if (env.API_BASE_URL) return env.API_BASE_URL;
   if (env.NODE_ENV === 'production') throw new Error('API_BASE_URL (https) is required in production');
   return `http://127.0.0.1:${port}`;
+}
+
+// Real SMS provider plugs in here behind SmsProvider (build pack 06). Fail closed outside development.
+function smsProvider(): SmsProvider {
+  const dev = new ConsoleSmsProvider();
+  return {
+    send: async (to, body) => {
+      if (env.NODE_ENV !== 'development') throw new Error('no SMS provider configured');
+      return dev.send(to, body);
+    },
+  };
 }
 
 // Auth + REST API need a raah_app login (APP_DATABASE_URL), a raah_auth login (AUTH_DATABASE_URL) and a secret;
@@ -28,6 +40,8 @@ const api =
           if (env.NODE_ENV !== 'development') throw new Error('no email provider configured');
           console.log(`[dev] sign-in code for ${email}: ${otp}`);
         },
+        // Real SMS provider plugs in here behind SmsProvider (build pack 06). Fail closed outside development.
+        smsProvider: smsProvider(),
       })
     : null;
 

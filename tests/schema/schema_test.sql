@@ -214,4 +214,41 @@ BEGIN
 END $$;
 RESET ROLE;
 
+-- F-06: driver phone login functions (SECURITY DEFINER, raah_auth only)
+INSERT INTO companies (id, code, name) VALUES ('aaaaaaaa-0000-4000-8000-0000000000c1', 'f06-a', 'F06 A');
+INSERT INTO depots (id, company_id, number, code, name, location) VALUES
+  ('aaaaaaaa-0000-4000-8000-0000000000d1', 'aaaaaaaa-0000-4000-8000-0000000000c1', 'DEP-1', 'f06', 'F06 depot',
+   ST_SetSRID(ST_MakePoint(73.85, 18.52), 4326)::geography);
+INSERT INTO drivers (company_id, depot_id, number, name, phone, active) VALUES
+  ('aaaaaaaa-0000-4000-8000-0000000000c1', 'aaaaaaaa-0000-4000-8000-0000000000d1', 'DRV-1', 'F06 Driver', '+919811111111', true),
+  ('aaaaaaaa-0000-4000-8000-0000000000c1', 'aaaaaaaa-0000-4000-8000-0000000000d1', 'DRV-2', 'F06 Off', '+919822222222', false);
+INSERT INTO drivers (company_id, depot_id, number, name, phone, active) VALUES
+  ('aaaaaaaa-0000-4000-8000-0000000000c1', 'aaaaaaaa-0000-4000-8000-0000000000d1', 'DRV-3', 'F06 Ten', '9844444444', true);
+INSERT INTO auth."user" (id, name, email) VALUES ('f06-u1', '+919811111111', 'f06u1@x.test'),
+  ('f06-u3', '+919844444444', 'f06u3@x.test');
+DO $$
+BEGIN
+  ASSERT app.driver_phone_allowed('+919811111111'), 'active driver number allowed';
+  ASSERT NOT app.driver_phone_allowed('+919822222222'), 'inactive driver refused';
+  ASSERT NOT app.driver_phone_allowed('+919833333333'), 'unknown number refused';
+  ASSERT app.phone_digits('9811111111') = '919811111111', 'bare 10 digits are Indian';
+  ASSERT app.phone_digits('+919811111111') = '919811111111', 'E.164 unchanged';
+  ASSERT app.phone_digits('+6591234567') = '6591234567', '+ numbers are never rewritten';
+  ASSERT NOT app.driver_phone_allowed('+6591234567'), 'foreign 10-digit number does not alias a driver';
+  ASSERT NOT app.driver_phone_allowed('+9811111111'), '+ and 10 digits does not alias +91';
+  ASSERT app.driver_phone_allowed('+919844444444'), 'driver stored as 10 digits is allowed with +91';
+  ASSERT app.link_driver_user('+6544444444', 'f06-u3') = 0, 'foreign number links nothing';
+  ASSERT app.link_driver_user('+919844444444', 'f06-u3') = 1, '10-digit stored driver links with +91';
+  ASSERT app.link_driver_user('+919811111111', 'f06-u1') = 1, 'link returns one driver';
+  ASSERT app.link_driver_user('+919811111111', 'f06-u1') = 1, 'link is idempotent';
+  ASSERT has_function_privilege('raah_auth', 'app.link_driver_user(text,text)', 'EXECUTE'), 'raah_auth can link drivers';
+  ASSERT NOT has_function_privilege('public', 'app.link_driver_user(text,text)', 'EXECUTE'), 'PUBLIC cannot link drivers';
+END $$;
+DO $$
+BEGIN
+  ASSERT (SELECT user_id FROM drivers WHERE phone = '+919811111111') = 'f06-u1', 'driver linked to user';
+  ASSERT (SELECT count(*) FROM memberships WHERE user_id = 'f06-u1' AND role = 'driver' AND active) = 1, 'one driver membership';
+  ASSERT (SELECT count(*) FROM events WHERE event_type = 'driver.user_linked') = 2, 'one link event per linked driver';
+  ASSERT NOT has_function_privilege('raah_app', 'app.link_driver_user(text,text)', 'EXECUTE'), 'raah_app cannot link drivers';
+END $$;
 SELECT 'schema tests passed' AS result;

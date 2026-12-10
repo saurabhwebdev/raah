@@ -35,6 +35,9 @@ importers:
       '@raah/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@raah/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
       better-auth:
         specifier: ^1.7.30
         version: 1.7.30(pg@8.23.1)(vitest@2.1.9(@types/node@22.20.8))
