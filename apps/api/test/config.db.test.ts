@@ -477,6 +477,60 @@ describe('state-machine integrity (build pack 03)', () => {
     expect(b.status).toBe(422);
   });
 
+  it('rejects making a status terminal while effective transitions leave it (POST and PATCH)', async () => {
+    const before = await evCount();
+    // default transitions leave stop/planned
+    const post = await call(adminA, 'POST', '/config/statuses', {
+      entity: 'stop',
+      code: 'planned',
+      label_en: 'Planned',
+      is_terminal: true,
+    });
+    expect(post.status).toBe(422);
+    expect(post.body.error.details.fields).toHaveProperty('is_terminal');
+    expect(await evCount()).toBe(before);
+
+    const hold = await call(adminA, 'POST', '/config/statuses', {
+      entity: 'stop',
+      code: 'on_hold_x',
+      label_en: 'Hold',
+    });
+    expect(hold.status).toBe(201);
+    expect(
+      (
+        await call(adminA, 'POST', '/config/transitions', {
+          entity: 'stop',
+          from_code: 'on_hold_x',
+          to_code: 'planned',
+          roles: ['admin'],
+        })
+      ).status,
+    ).toBe(201);
+    const patch = await call(adminA, 'PATCH', `/config/statuses/${hold.body.data.id}`, {
+      is_terminal: true,
+    });
+    expect(patch.status).toBe(422);
+    expect(patch.body.error.details.fields).toHaveProperty('is_terminal');
+  });
+
+  it('rejects unknown role names and inherited object keys', async () => {
+    const badRole = await call(adminA, 'POST', '/config/transitions', {
+      entity: 'stop',
+      from_code: 'planned',
+      to_code: 'delivered',
+      roles: ['dispacher'],
+    });
+    expect(badRole.status).toBe(422);
+    expect(badRole.body.error.details.fields).toHaveProperty('roles');
+    const proto = await call(adminA, 'POST', '/config/payment-types', {
+      code: 'zzz',
+      label_en: 'Z',
+      constructor: 1,
+    });
+    expect(proto.status).toBe(422);
+    expect(proto.body.error.details.fields).toHaveProperty('constructor');
+  });
+
   it('PATCH writes exactly one events row', async () => {
     const created = await call(adminA, 'POST', '/config/payment-types', { code: 'evt_patch', label_en: 'A' });
     const before = await evCount();

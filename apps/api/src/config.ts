@@ -100,6 +100,8 @@ const KINDS: Record<string, Kind> = {
 };
 
 const WRITE_ROLES = ['owner', 'admin'];
+// Closed set: memberships.role plus the non-human actors (build pack 04).
+const KNOWN_ROLES = ['owner', 'admin', 'dispatcher', 'accountant', 'driver', 'viewer', 'api_key', 'system'];
 const CODE = /^[a-z_]+$/;
 
 class HttpError extends Error {
@@ -129,9 +131,11 @@ function checkValue(f: Field, v: unknown): string | null {
     case 'json':
       return v !== null && typeof v === 'object' && !Array.isArray(v) ? null : 'must be an object';
     case 'roles':
-      return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && x !== '')
+      return Array.isArray(v) &&
+        v.length > 0 &&
+        v.every((x) => typeof x === 'string' && KNOWN_ROLES.includes(x))
         ? null
-        : 'must be a non-empty array of role names';
+        : `must be a non-empty array of roles from: ${KNOWN_ROLES.join(', ')}`;
   }
 }
 
@@ -145,7 +149,7 @@ function validate(kind: Kind, body: unknown, mode: 'create' | 'patch'): Record<s
   }
   const b = body as Record<string, unknown>;
   for (const k of Object.keys(b)) {
-    const f = kind.fields[k];
+    const f = Object.hasOwn(kind.fields, k) ? kind.fields[k] : undefined;
     if (!f) fields[k] = 'unknown field';
     else if (mode === 'patch' && f.key) fields[k] = 'cannot be changed';
   }
@@ -200,6 +204,27 @@ async function checkStatusIntegrity(
   if (d.rows.length && (isTerminal !== true || active === false)) {
     throw new HttpError(422, 'validation_failed', 'Validation failed', {
       fields: { is_terminal: 'a default terminal status must stay terminal and active' },
+    });
+  }
+}
+
+// A status made terminal must have no effective outgoing transitions (mirror of checkTransitionIntegrity).
+async function checkNoOutgoing(c: TenantClient, entity: unknown, code: unknown, isTerminal: unknown) {
+  if (isTerminal !== true) return;
+  const r = await c.query(
+    `SELECT 1 FROM status_transitions t
+      WHERE t.entity = $1 AND t.from_code = $2
+        AND (t.company_id = app.company_id()
+             OR (t.company_id IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM status_transitions o
+                    WHERE o.company_id = app.company_id() AND o.entity = t.entity
+                      AND o.from_code = t.from_code AND o.to_code = t.to_code)))
+      LIMIT 1`,
+    [entity, code],
+  );
+  if (r.rows.length) {
+    throw new HttpError(422, 'validation_failed', 'Validation failed', {
+      fields: { is_terminal: 'a status with outgoing transitions cannot be terminal' },
     });
   }
 }
@@ -309,7 +334,10 @@ export async function handleConfig(
       const v = validate(kind, body, 'create');
       const cols = Object.keys(v);
       const row = await deps.pool.withTenant(who.companyId, async (c) => {
-        if (m[1] === 'statuses') await checkStatusIntegrity(c, v.entity, v.code, v.is_terminal, v.active);
+        if (m[1] === 'statuses') {
+          await checkStatusIntegrity(c, v.entity, v.code, v.is_terminal, v.active);
+          await checkNoOutgoing(c, v.entity, v.code, v.is_terminal);
+        }
         if (m[1] === 'transitions') await checkTransitionIntegrity(c, v.entity, v.from_code, v.to_code);
         const ins = await c.query(
           `INSERT INTO ${kind.table} (company_id, ${cols.join(', ')})
@@ -345,6 +373,7 @@ export async function handleConfig(
         const o = cur.rows[0];
         if (!o) return null;
         await checkStatusIntegrity(c, o.entity, o.code, v.is_terminal ?? o.is_terminal, v.active ?? o.active);
+        await checkNoOutgoing(c, o.entity, o.code, v.is_terminal);
       }
       const upd = await c.query(
         `UPDATE ${kind.table} SET ${cols.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now()
