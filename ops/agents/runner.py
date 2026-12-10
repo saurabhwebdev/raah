@@ -118,15 +118,27 @@ def sh(cmd: list[str], cwd: Path | None = None, check: bool = True, input: str |
     return p.stdout
 
 
+TRANSIENT_RE = re.compile(r"unexpected end of JSON input|HTTP 5\d\d|502|503|504|timed out|connection reset|EOF", re.I)
+
+
 def gh_api(path: str, method: str = "GET", payload: dict | None = None, paginate: bool = False):
-    if paginate:  # one JSON value per line across all pages
-        out = sh(["gh", "api", "--paginate", path, "--jq", ".[]"], timeout=120)
-        return [json.loads(line) for line in out.splitlines() if line.strip()]
-    cmd = ["gh", "api", "-X", method, path]
-    if payload is not None:
-        cmd += ["--input", "-"]
-    out = sh(cmd, input=json.dumps(payload) if payload is not None else None, timeout=120)
-    return json.loads(out) if out.strip() else None
+    """gh api with retries on GitHub server errors (5xx / empty replies), which do happen for minutes at a time."""
+    delays = [10, 30, 60, 120, 300]
+    for attempt in range(len(delays) + 1):
+        try:
+            if paginate:  # one JSON value per line across all pages
+                out = sh(["gh", "api", "--paginate", path, "--jq", ".[]"], timeout=120)
+                return [json.loads(line) for line in out.splitlines() if line.strip()]
+            cmd = ["gh", "api", "-X", method, path]
+            if payload is not None:
+                cmd += ["--input", "-"]
+            out = sh(cmd, input=json.dumps(payload) if payload is not None else None, timeout=120)
+            return json.loads(out) if out.strip() else None
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            if attempt == len(delays) or not TRANSIENT_RE.search(str(e)):
+                raise
+            log(f"GitHub API error on {method} {path} ({str(e)[:80]}); retrying in {delays[attempt]} s")
+            time.sleep(delays[attempt])
 
 
 def stopped() -> bool:
