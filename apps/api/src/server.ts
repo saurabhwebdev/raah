@@ -3,7 +3,7 @@ import { checkHealth } from './health';
 import { createProbes } from './probes';
 
 const probes = createProbes();
-const port = Number(process.env.PORT ?? 3000);
+const port = Number(process.env.PORT ?? 3010);
 
 createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/health') {

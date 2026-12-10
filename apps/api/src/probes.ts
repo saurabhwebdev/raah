@@ -9,8 +9,10 @@ async function get(url: string, init?: RequestInit): Promise<void> {
 }
 
 export function createProbes(env: NodeJS.ProcessEnv = process.env): Probes {
+  if (!env.DATABASE_URL)
+    throw new Error('DATABASE_URL is not set (copy .env.example to .env and run via pnpm dev)');
   const pool = new pg.Pool({
-    connectionString: env.DATABASE_URL ?? 'postgres://raah:raah@127.0.0.1:5434/raah',
+    connectionString: env.DATABASE_URL,
     connectionTimeoutMillis: TIMEOUT_MS,
     max: 2,
   });

@@ -56,3 +56,11 @@ test('.env.example lists storage and mail settings (names only checked)', () => 
   assert.match(e, /^S3_ENDPOINT=/m);
   assert.match(e, /^SMTP_HOST=/m);
 });
+
+test('dev and seed load .env via scripts/env.sh, default API port is not 3000', () => {
+  assert.match(text('scripts/dev.sh'), /scripts\/env\.sh/);
+  assert.match(text('scripts/seed.sh'), /scripts\/env\.sh/);
+  assert.match(text('scripts/env.sh'), /DATABASE_URL/);
+  assert.doesNotMatch(text('apps/api/src/server.ts'), /\?\? 3000\b/);
+  assert.doesNotMatch(text('apps/api/src/probes.ts'), /raah:raah@/);
+});

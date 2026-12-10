@@ -1,7 +1,7 @@
 // F-02 smoke: needs `pnpm dev` stack running. GET /health checks db, osrm, vroom, storage.
 import { describe, it, expect } from 'vitest';
 
-const base = process.env.API_URL ?? 'http://127.0.0.1:3000';
+const base = process.env.API_URL ?? 'http://127.0.0.1:3010';
 
 describe('smoke: GET /health', () => {
   it('returns 200 with all four checks ok', async () => {

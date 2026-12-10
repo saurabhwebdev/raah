@@ -14,7 +14,7 @@
     "test:repo": "node --test tests/repo/*.test.mjs",
     "test:db": "pnpm --filter @raah/db test:db",
     "dev": "bash scripts/dev.sh",
-    "seed": "pnpm --filter @raah/db seed"
+    "seed": "bash scripts/seed.sh"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

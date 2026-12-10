@@ -55,9 +55,9 @@ docker compose -p raah down      # stop (keeps the database volume; never add -v
 
 ```bash
 pnpm install
-pnpm dev     # docker compose -p raah up -d, waits for PostGIS, then starts the API on 127.0.0.1:3000 (PORT to change)
+pnpm dev     # docker compose -p raah up -d, waits for PostGIS, then starts the API on 127.0.0.1:3010 (PORT to change; 3000 is used by other apps on the shared server)
 pnpm seed    # idempotent demo data (company "demo"); apply docs/build-pack/02-schema.sql first
-curl http://127.0.0.1:3000/health   # {"status":"ok","checks":{"db":..,"osrm":..,"vroom":..,"storage":..}}
+curl http://127.0.0.1:3010/health   # {"status":"ok","checks":{"db":..,"osrm":..,"vroom":..,"storage":..}}
 ```
 
 `/health` returns 200 when PostGIS, OSRM, VROOM and MinIO storage all respond, otherwise 503 (no error details
