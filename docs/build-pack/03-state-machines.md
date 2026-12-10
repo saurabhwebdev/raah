@@ -10,6 +10,11 @@ Every transition, in the same database transaction:
 3. inserts one `events` row: `event_type = '<entity>.<new_status>'`, `data = {from, to, reason?, ...}`,
 4. queues side effects as pg-boss jobs (never call WhatsApp/webhooks inside the transaction).
 
+Implemented by `transition(tx, {entity, id, to, actor, reason?, occurredAt?, idempotencyKey?, sideEffects?})` in
+`packages/domain/src/transition.ts`. It runs on the caller's tenant transaction, locks the row, and prefers a
+company `status_transitions` row over the global one. An illegal move or a role not in `roles` throws
+`TransitionError` (`invalid_transition`, HTTP 409). A missing row, or one hidden by RLS, throws `not_found` (404).
+
 Driver actions arrive through sync and may be minutes or hours late. They carry the phone time
 (`occurred_at`); see `04-api.md` for conflict rules.
 

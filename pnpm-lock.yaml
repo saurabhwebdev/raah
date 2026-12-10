@@ -100,7 +100,14 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
 
-  packages/domain: {}
+  packages/domain:
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
 
   packages/ui: {}
 
