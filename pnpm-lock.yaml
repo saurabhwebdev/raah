@@ -32,6 +32,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@raah/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       pg:
         specifier: ^8.23.1
         version: 8.23.1
