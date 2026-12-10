@@ -25,7 +25,11 @@ test('CI workflow runs on pull_request and has typecheck, lint, unit and db test
   assert.match(ci, /pnpm\s+(run\s+)?(-r\s+)?typecheck/, 'CI must run pnpm typecheck');
   assert.match(ci, /pnpm\s+(run\s+)?lint/, 'CI must run pnpm lint');
   assert.match(ci, /pnpm\s+(run\s+)?(-r\s+)?test(:unit)?\b/, 'CI must run pnpm unit tests');
-  assert.match(ci, /pnpm\s+(run\s+)?(-r\s+)?test:db|pnpm\s+--filter\s+@?\S*db\S*\s+test/, 'CI must run db tests');
+  assert.match(
+    ci,
+    /pnpm\s+(run\s+)?(-r\s+)?test:db|pnpm\s+--filter\s+@?\S*db\S*\s+test/,
+    'CI must run db tests',
+  );
   assert.match(ci, /pnpm\s+install\s+--frozen-lockfile/, 'CI must install with a frozen lockfile');
   assert.ok(!/continue-on-error:\s*true/.test(ci), 'no CI step may ignore failures');
 });

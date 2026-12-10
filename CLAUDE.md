@@ -47,7 +47,7 @@ docker compose -p raah up -d            # PostGIS 127.0.0.1:5434, OSRM :5001, VR
 docker compose -p raah ps
 psql -v ON_ERROR_STOP=1 -d <fresh db> -f docs/build-pack/02-schema.sql
 psql -v ON_ERROR_STOP=1 -d <fresh db> -f tests/schema/schema_test.sql
-pnpm install && pnpm test               # once F-01 exists
+pnpm install && pnpm test             # typecheck: pnpm typecheck; lint: pnpm lint; db tests: DATABASE_URL=... pnpm test:db
 ruff check .                            # Python POC lint
 ```
 

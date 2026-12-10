@@ -32,12 +32,22 @@ test('shared tsconfig has strict true and every project extends it', () => {
 
 test('root scripts: lint, format check, typecheck, test', () => {
   const s = json('package.json').scripts ?? {};
-  for (const k of ['lint', 'format:check', 'typecheck', 'test']) assert.ok(s[k], `root script "${k}" missing`);
+  for (const k of ['lint', 'format:check', 'typecheck', 'test'])
+    assert.ok(s[k], `root script "${k}" missing`);
   assert.ok(json('package.json').packageManager?.startsWith('pnpm@'), 'packageManager must pin pnpm');
 });
 
 test('lint and format config exist and lockfile is committed', () => {
-  assert.ok(exists('eslint.config.js') || exists('eslint.config.mjs') || exists('eslint.config.ts'), 'eslint config missing');
-  assert.ok(exists('.prettierrc') || exists('.prettierrc.json') || exists('prettier.config.js') || exists('.prettierrc.mjs'), 'prettier config missing');
+  assert.ok(
+    exists('eslint.config.js') || exists('eslint.config.mjs') || exists('eslint.config.ts'),
+    'eslint config missing',
+  );
+  assert.ok(
+    exists('.prettierrc') ||
+      exists('.prettierrc.json') ||
+      exists('prettier.config.js') ||
+      exists('.prettierrc.mjs'),
+    'prettier config missing',
+  );
   assert.ok(exists('pnpm-lock.yaml'), 'pnpm-lock.yaml missing');
 });
