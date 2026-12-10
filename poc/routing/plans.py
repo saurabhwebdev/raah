@@ -1,5 +1,4 @@
 """Steps 2-4: baseline dispatcher plan, VROOM plans, comparison metrics, scaling test, PostGIS routes."""
-import json
 import math
 import os
 import random

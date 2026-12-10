@@ -1,50 +1,84 @@
-# Raah dev services
+# Raah
 
-Local backing services for the Raah delivery module. Compose project name `raah`,
-so every container, network and volume is prefixed `raah` and never collides with
-other apps on this server. All ports listen on **127.0.0.1 only**.
+Delivery planning and driver app for Indian FMCG distributors: import the day's orders, plan traffic-aware
+van routes (shop hours, capacity, shifts, multiple trips), deliver with an offline-first driver app (proof,
+partial delivery, payments, failed visits), watch it live and close the day with a cash handover.
 
-| Service | Image | Host port | Notes |
-|---|---|---|---|
-| PostGIS | `postgis/postgis:16-3.4` | `127.0.0.1:5434` | db `raah`, user `raah`, volume `raah_pgdata` |
-| OSRM | `ghcr.io/project-osrm/osrm-backend:v5.27.1` | `127.0.0.1:5001` | car profile, MLD, Geofabrik India western-zone |
-| VROOM | `ghcr.io/vroom-project/vroom-docker:v1.14.0` | `127.0.0.1:3001` | uses OSRM at `osrm:5000` on the compose network |
+**Status:** design and proof-of-concept stage. The product code has not been written yet; this repo holds the
+build pack the team codes from, the routing proof of concept, and the local routing services.
 
-Ports 5432, 5433 and 3000 are already used by other apps on this server, which is why
-the ports above were chosen.
+## Repo layout
 
-## Password
+| Path | What it is |
+|---|---|
+| `docs/build-pack/` | **Start here.** Domain, Postgres/PostGIS schema, state machines, API, screens, jobs, 8-week build plan, open questions |
+| `tests/schema/` | Self-checking SQL tests for the schema (tenant isolation, numbering, append-only events, multi-trip) |
+| `poc/routing/` | Routing proof of concept on a synthetic 500-outlet Pune day: baseline vs optimised, traffic model, cheaper-option scenarios. Results in `poc/routing/results/summary.md` |
+| `docker-compose.yml` | Local PostGIS, OSRM and VROOM services |
+| `vroom-conf/` | VROOM settings (points VROOM at the OSRM container) |
+| `.github/workflows/ci.yml` | CI: schema tests on PostGIS, Python lint, secret scan |
 
-`.env` in this folder (chmod 600) holds `POSTGRES_PASSWORD`.
-.env is a hidden file: use `ls -a` in the terminal, or Ctrl+H in the file manager / enable 'show hidden files' in VS Code or your SFTP client.
+## Local services
 
-Connection string:
+| Service | Image | Host port |
+|---|---|---|
+| PostGIS | `postgis/postgis:16-3.4` | `127.0.0.1:5434` |
+| OSRM | `ghcr.io/project-osrm/osrm-backend:v5.27.1` (car profile, MLD) | `127.0.0.1:5001` |
+| VROOM | `ghcr.io/vroom-project/vroom-docker:v1.14.0` | `127.0.0.1:3001` |
 
-    postgresql://raah:<POSTGRES_PASSWORD>@127.0.0.1:5434/raah
+All ports bind to 127.0.0.1 only. Compose project name `raah` keeps container, network and volume names
+separate from other apps on the same machine.
 
-## Start / stop
+```bash
+cp .env.example .env            # then set a strong POSTGRES_PASSWORD; .env is git-ignored
+chmod 600 .env
 
-    cd /home/admin1/webtools/raah
-    docker compose -p raah up -d      # start
-    docker compose -p raah down       # stop (keeps data volume)
-    docker compose -p raah ps         # status
+# road data for OSRM (India western zone, about 225 MB download, ~10 min to prepare on 4 cores)
+mkdir -p osrm-data && cd osrm-data
+curl -L -o western-zone-latest.osm.pbf https://download.geofabrik.de/asia/india/western-zone-latest.osm.pbf
+IMG=ghcr.io/project-osrm/osrm-backend:v5.27.1
+docker run --rm --cpus 4 -v "$PWD:/data" $IMG osrm-extract -p /opt/car.lua /data/western-zone-latest.osm.pbf
+docker run --rm --cpus 4 -v "$PWD:/data" $IMG osrm-partition /data/western-zone-latest.osrm
+docker run --rm --cpus 4 -v "$PWD:/data" $IMG osrm-customize /data/western-zone-latest.osrm
+cd ..
 
-Never use `down -v` unless you mean to delete the database.
+docker compose -p raah up -d     # start
+docker compose -p raah ps        # status
+docker compose -p raah down      # stop (keeps the database volume; never add -v unless you mean it)
+```
 
-Resource limits: PostGIS 2 CPU / 4 GB, OSRM 4 CPU / 12 GB, VROOM 2 CPU / 2 GB.
+Quick checks:
 
-## Rebuilding OSRM data
+```bash
+curl "http://127.0.0.1:5001/route/v1/driving/73.8567,18.5204;73.9143,18.5679?overview=false"
+curl -X POST http://127.0.0.1:3001 -H 'Content-Type: application/json' \
+  -d '{"vehicles":[{"id":1,"start":[73.8567,18.5204]}],"jobs":[{"id":1,"location":[73.9143,18.5679]}]}'
+```
 
-    cd osrm-data
-    curl -L -o western-zone-latest.osm.pbf https://download.geofabrik.de/asia/india/western-zone-latest.osm.pbf
-    IMG=ghcr.io/project-osrm/osrm-backend:v5.27.1
-    docker run --rm --cpus 4 -v "$PWD:/data" $IMG osrm-extract -p /opt/car.lua /data/western-zone-latest.osm.pbf
-    docker run --rm --cpus 4 -v "$PWD:/data" $IMG osrm-partition /data/western-zone-latest.osrm
-    docker run --rm --cpus 4 -v "$PWD:/data" $IMG osrm-customize /data/western-zone-latest.osrm
-    cd .. && docker compose -p raah restart osrm
+Resource limits: PostGIS 2 CPU / 4 GB, OSRM 4 CPU / 12 GB, VROOM 4 CPU / 4 GB.
 
-## Quick checks
+## Schema tests
 
-    curl "http://127.0.0.1:5001/route/v1/driving/73.8567,18.5204;73.9143,18.5679?overview=false"
-    curl -X POST http://127.0.0.1:3001 -H 'Content-Type: application/json' \
-      -d '{"vehicles":[{"id":1,"start":[73.8567,18.5204]}],"jobs":[{"id":1,"location":[73.9143,18.5679]}]}'
+```bash
+createdb raah_test
+psql -v ON_ERROR_STOP=1 -d raah_test -f docs/build-pack/02-schema.sql
+psql -v ON_ERROR_STOP=1 -d raah_test -f tests/schema/schema_test.sql   # prints "schema tests passed"
+```
+
+The schema creates a `raah_app` role (cluster-wide); drop it after testing on a shared server.
+
+## Routing proof of concept
+
+```bash
+cd poc/routing
+python3 -m venv .venv && .venv/bin/pip install requests numpy "psycopg[binary]" pyyaml
+.venv/bin/python gen_data.py      # sample data (needs OSRM and PostGIS running)
+.venv/bin/python plans.py         # baseline vs VROOM, scaling test
+.venv/bin/python realistic.py     # traffic mode (~40 min)
+.venv/bin/python scenarios.py && .venv/bin/python scenario_e.py   # cheaper options (~25 min)
+.venv/bin/python report.py        # results/summary.md + results/map.html
+```
+
+## Licence
+
+No licence has been chosen yet, so all rights are reserved by default.

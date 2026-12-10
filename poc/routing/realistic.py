@@ -6,10 +6,7 @@ VROOM cannot use time-dependent travel times, so:
   3. repair: tighten windows / shift ends where the simulation shows lateness and re-solve.
 All factors live in traffic.yml and are ESTIMATES.
 """
-import copy
-import json
 import os
-import time
 
 import yaml
 

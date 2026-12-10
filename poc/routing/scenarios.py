@@ -8,7 +8,6 @@ Second trips: VROOM 1.14 has no multi-trip support, so each van is modelled as T
 morning (departure -> back by SPLIT_BACK) and afternoon (AFTERNOON_START -> 19:00), each with a full
 load. Lunch + reloading happen at the depot in between, so neither shift has a break.
 """
-import json
 import math
 import os
 import time
