@@ -1,18 +1,18 @@
-import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
-import websocket from "@fastify/websocket";
-import fstatic from "@fastify/static";
-import cookie from "@fastify/cookie";
-import { timingSafeEqual } from "node:crypto";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { fromHook, type OfficeEvent } from "./events.js";
-import { applyEvent, createState, tick, type OfficeState } from "./state.js";
-import { DemoSimulator, DEMO_DECISION } from "./demo.js";
-import { fetchGithub, loadToken } from "./github.js";
-import { Store } from "./db.js";
-import { AGENTS, ROOMS } from "./roster.js";
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import websocket from '@fastify/websocket';
+import fstatic from '@fastify/static';
+import cookie from '@fastify/cookie';
+import { timingSafeEqual } from 'node:crypto';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fromHook, type OfficeEvent } from './events.js';
+import { applyEvent, createState, tick, type OfficeState } from './state.js';
+import { DemoSimulator, DEMO_DECISION } from './demo.js';
+import { fetchGithub, loadToken } from './github.js';
+import { Store } from './db.js';
+import { AGENTS, ROOMS } from './roster.js';
 
-const here = fileURLToPath(new URL(".", import.meta.url));
+const here = fileURLToPath(new URL('.', import.meta.url));
 
 export interface Options {
   token: string;
@@ -28,14 +28,23 @@ export interface Options {
 
 function safeEq(a: string | undefined, b: string): boolean {
   if (!a) return false;
-  const x = Buffer.from(a), y = Buffer.from(b);
+  const x = Buffer.from(a),
+    y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-export async function buildApp(o: Options): Promise<{ app: FastifyInstance; state: () => OfficeState; ingest: (e: OfficeEvent) => void }> {
-  if (!o.token || o.token.length < 16) throw new Error("OFFICE_TOKEN must be set (16+ chars)");
+export async function buildApp(
+  o: Options,
+): Promise<{ app: FastifyInstance; state: () => OfficeState; ingest: (e: OfficeEvent) => void }> {
+  if (!o.token || o.token.length < 16) throw new Error('OFFICE_TOKEN must be set (16+ chars)');
   // Query strings are dropped from logs so the access token (?token=) never reaches them.
-  const logger = o.logger ? { serializers: { req: (req: { method: string; url: string }) => ({ method: req.method, url: req.url.split("?")[0] }) } } : false;
+  const logger = o.logger
+    ? {
+        serializers: {
+          req: (req: { method: string; url: string }) => ({ method: req.method, url: req.url.split('?')[0] }),
+        },
+      }
+    : false;
   const app = Fastify({ logger, bodyLimit: 256 * 1024 });
   await app.register(cookie);
   await app.register(websocket);
@@ -47,7 +56,7 @@ export async function buildApp(o: Options): Promise<{ app: FastifyInstance; stat
   let demoOn = false;
   const current = () => (demoOn ? demo : live);
 
-  const store = new Store(o.databaseUrl, o.migrationsDir ?? join(here, "..", "migrations"));
+  const store = new Store(o.databaseUrl, o.migrationsDir ?? join(here, '..', 'migrations'));
   await store.init();
   for (const ev of await store.recent()) applyEvent(live, ev);
   tick(live);
@@ -58,7 +67,7 @@ export async function buildApp(o: Options): Promise<{ app: FastifyInstance; stat
   const snapshot = () => {
     const s = current();
     const github = demoOn ? { ...s.github, decisions: [DEMO_DECISION, ...s.github.decisions] } : s.github;
-    return JSON.stringify({ type: "snapshot", rooms: ROOMS, roster: AGENTS, state: { ...s, github } });
+    return JSON.stringify({ type: 'snapshot', rooms: ROOMS, roster: AGENTS, state: { ...s, github } });
   };
   const broadcast = () => {
     if (pending) return;
@@ -85,56 +94,80 @@ export async function buildApp(o: Options): Promise<{ app: FastifyInstance; stat
     demo.github = gh;
     broadcast();
   };
-  const ticker = setInterval(() => { if (tick(live) || tick(demo)) broadcast(); }, 5000);
+  const ticker = setInterval(() => {
+    if (tick(live) || tick(demo)) broadcast();
+  }, 5000);
   const poller = o.pollMs ? setInterval(() => void poll(), o.pollMs) : undefined;
   if (o.pollMs) void poll();
-  app.addHook("onClose", async () => { clearInterval(ticker); if (poller) clearInterval(poller); sim.stop(); await store.close(); });
+  app.addHook('onClose', async () => {
+    clearInterval(ticker);
+    if (poller) clearInterval(poller);
+    sim.stop();
+    await store.close();
+  });
 
   // ---- auth: ?token= sets a cookie; API/WS/static need the cookie; /ingest needs the header
   const authed = (req: FastifyRequest) =>
-    safeEq(req.cookies.office_token, o.token) || safeEq((req.query as Record<string, string>)?.token, o.token);
-  app.addHook("onRequest", async (req, reply) => {
-    const path = req.url.split("?")[0];
-    if (path === "/healthz") return;
-    if (path === "/ingest") {
-      if (!safeEq(req.headers["x-office-token"] as string | undefined, o.token)) return reply.code(401).send({ error: "unauthorized" });
+    safeEq(req.cookies.office_token, o.token) ||
+    safeEq((req.query as Record<string, string>)?.token, o.token);
+  app.addHook('onRequest', async (req, reply) => {
+    const path = req.url.split('?')[0];
+    if (path === '/healthz') return;
+    if (path === '/ingest') {
+      if (!safeEq(req.headers['x-office-token'] as string | undefined, o.token))
+        return reply.code(401).send({ error: 'unauthorized' });
       return;
     }
     const q = (req.query as Record<string, string>)?.token;
-    if (path === "/" && safeEq(q, o.token)) {
-      reply.setCookie("office_token", o.token, { httpOnly: true, sameSite: "strict", path: "/", maxAge: 60 * 60 * 24 * 30 });
-      return reply.redirect("/");
+    if (path === '/' && safeEq(q, o.token)) {
+      reply.setCookie('office_token', o.token, {
+        httpOnly: true,
+        sameSite: 'strict',
+        path: '/',
+        maxAge: 60 * 60 * 24 * 30,
+      });
+      return reply.redirect('/');
     }
-    if (!authed(req)) return reply.code(401).type("text/html").send("<h1>401</h1><p>Open the office with <code>/?token=&lt;OFFICE_TOKEN&gt;</code>.</p>");
+    if (!authed(req))
+      return reply
+        .code(401)
+        .type('text/html')
+        .send('<h1>401</h1><p>Open the office with <code>/?token=&lt;OFFICE_TOKEN&gt;</code>.</p>');
   });
 
-  app.get("/healthz", async () => ({ ok: true, db: store.ok, demo: demoOn, github: live.github.ok }));
+  app.get('/healthz', async () => ({ ok: true, db: store.ok, demo: demoOn, github: live.github.ok }));
 
-  app.post("/ingest", async (req, reply) => {
+  app.post('/ingest', async (req, reply) => {
     const body = req.body as Record<string, unknown> | undefined;
-    if (!body || typeof body !== "object") return reply.code(400).send({ error: "json body required" });
-    ingest(fromHook(body, { role: req.headers["x-raah-role"] as string | undefined, branch: req.headers["x-raah-branch"] as string | undefined }));
+    if (!body || typeof body !== 'object') return reply.code(400).send({ error: 'json body required' });
+    ingest(
+      fromHook(body, {
+        role: req.headers['x-raah-role'] as string | undefined,
+        branch: req.headers['x-raah-branch'] as string | undefined,
+      }),
+    );
     return { ok: true };
   });
 
-  app.get("/api/state", async (_req, reply) => reply.type("application/json").send(snapshot()));
-  app.post("/api/demo", async (req) => {
+  app.get('/api/state', async (_req, reply) => reply.type('application/json').send(snapshot()));
+  app.post('/api/demo', async (req) => {
     const on = !!(req.body as { on?: boolean } | undefined)?.on;
     demoOn = on;
-    if (on) sim.start(); else sim.stop();
+    if (on) sim.start();
+    else sim.stop();
     broadcast();
     return { demo: demoOn };
   });
 
   app.register(async (scope) => {
-    scope.get("/ws", { websocket: true }, (socket) => {
+    scope.get('/ws', { websocket: true }, (socket) => {
       clients.add(socket);
       socket.send(snapshot());
-      socket.on("close", () => clients.delete(socket));
+      socket.on('close', () => clients.delete(socket));
     });
   });
 
-  await app.register(fstatic, { root: o.publicDir ?? join(here, "..", "public"), index: ["index.html"] });
+  await app.register(fstatic, { root: o.publicDir ?? join(here, '..', 'public'), index: ['index.html'] });
 
   return { app, state: current, ingest };
 }
@@ -143,13 +176,13 @@ export async function buildApp(o: Options): Promise<{ app: FastifyInstance; stat
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const env = process.env;
   const { app } = await buildApp({
-    token: env.OFFICE_TOKEN ?? "",
+    token: env.OFFICE_TOKEN ?? '',
     databaseUrl: env.DATABASE_URL,
-    repo: env.OFFICE_GITHUB_REPO ?? "saurabhwebdev/raah",
+    repo: env.OFFICE_GITHUB_REPO ?? 'saurabhwebdev/raah',
     githubToken: loadToken(env),
     pollMs: Number(env.OFFICE_POLL_MS ?? 45000),
     budget: env.OFFICE_BUDGET_INR ? Number(env.OFFICE_BUDGET_INR) : null,
     logger: true,
   });
-  await app.listen({ host: env.HOST ?? "0.0.0.0", port: Number(env.PORT ?? 4300) });
+  await app.listen({ host: env.HOST ?? '0.0.0.0', port: Number(env.PORT ?? 4300) });
 }

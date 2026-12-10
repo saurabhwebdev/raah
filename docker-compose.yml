@@ -59,7 +59,7 @@ services:
       # gh CLI login, read-only, so the office can poll GitHub; the token is never copied into the image or repo
       - ${GH_HOSTS_FILE:-/dev/null}:/run/gh/hosts.yml:ro
     ports:
-      - "127.0.0.1:4300:4300"
+      - '127.0.0.1:4300:4300'
     depends_on:
       - postgis
     restart: unless-stopped
