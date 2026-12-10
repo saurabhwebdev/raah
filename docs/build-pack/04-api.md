@@ -50,7 +50,7 @@ Roles: **O** owner, **A** admin, **D** dispatcher, **C** accountant (cash/paymen
   must be NOT NULL; filters/sort come from a per-endpoint whitelist spec and unknown params are
   `validation_failed`. Idempotency rows are claimed inside the request transaction (concurrent duplicates wait,
   then replay), expire after 24 h, and a different body, method or path is `idempotency_mismatch`.
-  Only successful responses are stored: a request that failed (422, 409 ...) is re-run on retry, not replayed.
+  Only successful responses are stored: a request that failed (422, 409 ...) is re-run on retry, not replayed. Handlers signal failure by throwing an `ApiError`; the middleware rejects a returned non-2xx status (`internal`) and stores nothing.
   A repeated filter parameter (`?status=a&status=b`) is `validation_failed`; use `status=a,b`.
   `paginate` rejects a nullable sort column with `internal` (a programmer error in the endpoint spec).
   The rate limiter is in-memory (single process) until a shared store is needed.

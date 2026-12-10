@@ -126,6 +126,7 @@ describe('cursor pagination', () => {
     );
     expect(new Set(seen).size).toBe(seen.length);
     for (const n of before) expect(seen).toContain(n);
+    expect(seen).toContain('LATE-1');
     expect(seen).not.toContain('EARLY-1');
   });
 

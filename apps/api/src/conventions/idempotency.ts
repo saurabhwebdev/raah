@@ -38,7 +38,8 @@ const KEY_FORMAT = /^[\x21-\x7e]{1,255}$/; // printable ASCII, no spaces; keeps 
  *
  * Must run inside the caller's tenant transaction: the key row is claimed first (a concurrent request with the
  * same key blocks on the unique index until we commit, then replays), the handler runs, and the response is
- * stored in the same transaction. If the handler throws, the transaction rolls back and the key stays usable.
+ * stored in the same transaction. Handlers must signal failure by throwing (a returned non-2xx status is rejected
+ * with `internal`). If the handler throws, the transaction rolls back and the key stays usable.
  */
 export async function withIdempotency(
   client: TenantClient,
@@ -60,6 +61,14 @@ export async function withIdempotency(
   );
   if (claimed.rowCount === 1) {
     const res = await handler();
+    // Only successful responses are stored (04-api). Handlers signal failure by throwing an ApiError; a returned
+    // non-2xx is a programming error, so roll back (nothing stored, key stays usable) instead of replaying it.
+    if (!Number.isInteger(res.status) || res.status < 200 || res.status > 299) {
+      throw new ApiError(
+        'internal',
+        'Idempotent handlers must throw on failure, not return a non-2xx response',
+      );
+    }
     await client.query(
       `UPDATE idempotency_keys SET response_status = $2, response_body = $3::jsonb WHERE key = $1`,
       [req.key, res.status, JSON.stringify(res.body ?? null)],

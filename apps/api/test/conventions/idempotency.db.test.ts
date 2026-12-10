@@ -53,6 +53,20 @@ describe('idempotency middleware', () => {
     expect(row.response_body).toEqual({ id: 'order-1', total_paise: 125000 });
   });
 
+  it('does not store a handler that returns a non-2xx status; a retry runs the handler again', async () => {
+    let runs = 0;
+    const handler = async () => ({ status: 409, body: { run: ++runs } });
+    const err = await db.pool
+      .withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-fail'), handler))
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.code).toBe('internal');
+    expect(await count('k-fail')).toBe(0);
+    await db.pool.withTenant(COMPANY_A, (c) => withIdempotency(c, req('k-fail'), handler)).catch(() => {});
+    expect(runs).toBe(2);
+    expect(await count('k-fail')).toBe(0);
+  });
+
   it('treats JSON key order as the same body', async () => {
     let runs = 0;
     const handler = async () => ({ status: 200, body: { n: ++runs } });
