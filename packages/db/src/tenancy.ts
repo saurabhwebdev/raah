@@ -32,7 +32,10 @@ const BEGIN_SQL = `SELECT set_config('app.company_id', $1, true),
  * That user MUST be a LOGIN role that is only a member of raah_app: a superuser, BYPASSRLS or table-owner
  * login could `SET ROLE NONE` out of RLS, so withTenant refuses to run (and destroys the connection).
  */
-export function createTenantPool(connectionString: string, opts: Omit<pg.PoolConfig, 'connectionString' | 'options'> = {}): TenantPool {
+export function createTenantPool(
+  connectionString: string,
+  opts: Omit<pg.PoolConfig, 'connectionString' | 'options'> = {},
+): TenantPool {
   // pg merges URL parameters over the config object: an `options` parameter would silently drop our role.
   if (new URL(connectionString).searchParams.has('options') || 'options' in opts) {
     throw new Error('createTenantPool: the connection string / config must not set `options`');
@@ -65,21 +68,32 @@ export function createTenantPool(connectionString: string, opts: Omit<pg.PoolCon
               : Promise.reject(new Error('withTenant: transaction has ended'))) as pg.PoolClient['query'],
         };
         const result = await fn(scoped);
-        let post: { cu: string };
+        let post: { cu: string; tenant: string | null };
         try {
-          post = (await client.query('SELECT current_user::text AS cu')).rows[0];
+          post = (
+            await client.query(
+              "SELECT current_user::text AS cu, current_setting('app.company_id', true) AS tenant",
+            )
+          ).rows[0];
         } catch {
           // an aborted transaction rejects every statement: fn swallowed an error, nothing can be committed
-          throw new Error('withTenant: transaction was rolled back (a statement failed and the error was swallowed)');
+          throw new Error(
+            'withTenant: transaction was rolled back (a statement failed and the error was swallowed)',
+          );
         }
         if (post.cu !== APP_ROLE) {
           destroy = true; // fn changed the session role: never return this connection to the pool
           throw new Error(`withTenant: role changed to ${post.cu} inside the transaction`);
         }
+        if (post.tenant !== companyId) {
+          throw new Error('withTenant: app.company_id was changed inside the transaction');
+        }
         const done = await client.query('COMMIT');
         open = false;
         if ((done as unknown as { command: string }).command !== 'COMMIT') {
-          throw new Error('withTenant: transaction was rolled back (a statement failed and the error was swallowed)');
+          throw new Error(
+            'withTenant: transaction was rolled back (a statement failed and the error was swallowed)',
+          );
         }
         return result;
       } catch (err) {
@@ -95,6 +109,8 @@ export function createTenantPool(connectionString: string, opts: Omit<pg.PoolCon
         if (!destroy) {
           try {
             await client.query('DISCARD ALL'); // clear any session-level state (e.g. set_config(..., false))
+            // DISCARD ALL runs SET SESSION AUTHORIZATION DEFAULT, which also drops the startup `role=raah_app`
+            await client.query(`SET ROLE ${APP_ROLE}`);
           } catch {
             destroy = true;
           }

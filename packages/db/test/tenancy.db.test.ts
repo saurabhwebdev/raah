@@ -38,7 +38,8 @@ let raw: pg.Pool; // raah_app-scoped raw pool, only to observe the no-tenant cas
 const loginRole = `raah_login_f04_${process.pid}`;
 const loginPw = `pw${process.pid}${Date.now()}`;
 // The app's identity: a LOGIN role that owns nothing and is only a member of raah_app. Creating it needs
-// CREATEROLE (CI's admin has it); without it the whole suite is skipped loudly rather than passing vacuously.
+// CREATEROLE (CI's admin has it). Without it the suite FAILS (it is the tenant-leak security gate); the only
+// way to skip is the explicit opt-out RAAH_SKIP_TENANCY_DB_TESTS=1, which CI must never set.
 let loginUrl = '';
 {
   const c = new pg.Client({ connectionString: admin });
@@ -51,7 +52,12 @@ let loginUrl = '';
     lu.password = loginPw;
     loginUrl = lu.toString();
   } catch (e) {
-    console.warn(`SKIPPING tenancy DB tests: TEST_DATABASE_ADMIN_URL cannot create roles (${(e as Error).message})`);
+    if (process.env.RAAH_SKIP_TENANCY_DB_TESTS !== '1') {
+      throw new Error(
+        `tenancy DB tests cannot run: TEST_DATABASE_ADMIN_URL cannot create roles (${(e as Error).message})`,
+      );
+    }
+    console.warn('SKIPPING tenancy DB tests (RAAH_SKIP_TENANCY_DB_TESTS=1)');
   } finally {
     await c.end();
   }
@@ -62,7 +68,9 @@ beforeAll(async () => {
   const c = new pg.Client({ connectionString: admin });
   await c.connect();
   await c.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-  await c.query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`).catch(() => c.query(`CREATE DATABASE ${dbName}`));
+  await c
+    .query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`)
+    .catch(() => c.query(`CREATE DATABASE ${dbName}`));
   await c.end();
   const m = spawnSync('pnpm', ['--filter', '@raah/db', 'migrate', 'up'], {
     cwd: root,
@@ -83,7 +91,10 @@ beforeAll(async () => {
        VALUES ($1, 'D-1', 'hadapsar', 'Hadapsar', ST_GeogFromText('POINT(73.9259 18.5089)'))`,
       [id],
     );
-    await su.query(`INSERT INTO outlets (company_id, number, name) VALUES ($1, 'O-1', 'Kirana ' || $2::text)`, [id, code]);
+    await su.query(
+      `INSERT INTO outlets (company_id, number, name) VALUES ($1, 'O-1', 'Kirana ' || $2::text)`,
+      [id, code],
+    );
     await su.query(
       `INSERT INTO events (company_id, actor_type, entity_type, entity_id, event_type)
        VALUES ($1, 'system', 'outlet', gen_random_uuid(), 'outlet.created')`,
@@ -113,13 +124,15 @@ const ident = (t: string) => pg.escapeIdentifier(t);
 
 describeL('role and setting', () => {
   it('runs as raah_app, not a superuser, with the tenant set transaction-locally', async () => {
-    const r = await as(A, async (c) =>
-      (
-        await c.query(
-          `SELECT current_user AS u, current_setting('app.company_id') AS cid,
+    const r = await as(
+      A,
+      async (c) =>
+        (
+          await c.query(
+            `SELECT current_user AS u, current_setting('app.company_id') AS cid,
                   (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) AS bypass`,
-        )
-      ).rows[0],
+          )
+        ).rows[0],
     );
     expect(r).toEqual({ u: 'raah_app', cid: A, bypass: false });
   });
@@ -128,19 +141,56 @@ describeL('role and setting', () => {
     const single = tenancy.createTenantPool(loginUrl, { max: 1 });
     try {
       // fn sets the tenant at SESSION level (the leak vector)
-      await single.withTenant(A, async (c) => void (await c.query(`SELECT set_config('app.company_id', $1, false)`, [A])));
+      await single.withTenant(
+        A,
+        async (c) => void (await c.query(`SELECT set_config('app.company_id', $1, false)`, [A])),
+      );
       // next user: after fn's own ROLLBACK only session-level state is visible; it must be empty
-      const seen = await single.withTenant(B, async (c) => {
-        await c.query('ROLLBACK');
-        return (await c.query(`SELECT current_setting('app.company_id', true) AS c, current_user AS u`)).rows[0];
-      });
-      expect(seen.c === null || seen.c === '').toBe(true);
-      expect(seen.u).toBe('raah_app');
-      const r = await single.withTenant(B, async (c) => (await c.query(`SELECT app.company_id() AS c`)).rows[0]);
+      let seen: { c: string | null; u: string } | undefined;
+      await single
+        .withTenant(B, async (c) => {
+          await c.query('ROLLBACK');
+          seen = (await c.query(`SELECT current_setting('app.company_id', true) AS c, current_user AS u`))
+            .rows[0];
+        })
+        .catch(() => {}); // fn rolled back its own tenant setting: withTenant rightly refuses to commit
+      expect(seen!.c === null || seen!.c === '').toBe(true);
+      expect(seen!.u).toBe('raah_app');
+      const r = await single.withTenant(
+        B,
+        async (c) => (await c.query(`SELECT app.company_id() AS c`)).rows[0],
+      );
       expect(r.c).toBe(B);
     } finally {
       await single.end();
     }
+  });
+
+  it('reuses a pooled connection: repeated plain withTenant calls on a max:1 pool all work', async () => {
+    const single = tenancy.createTenantPool(loginUrl, { max: 1 });
+    try {
+      for (const id of [A, B, A, B, A]) {
+        const r = await single.withTenant(
+          id,
+          async (c) => (await c.query('SELECT app.company_id() AS c, current_user::text AS u')).rows[0],
+        );
+        expect(r).toEqual({ c: id, u: 'raah_app' });
+      }
+    } finally {
+      await single.end();
+    }
+  });
+
+  it('fails and rolls back when fn switches the tenant mid-transaction', async () => {
+    await expect(
+      as(A, async (c) => {
+        await c.query(`SELECT set_config('app.company_id', $1, true)`, [B]);
+        await c.query(`UPDATE outlets SET name = 'switched'`);
+      }),
+    ).rejects.toThrow(/app.company_id was changed/);
+    expect((await su.query(`SELECT count(*)::int AS n FROM outlets WHERE name = 'switched'`)).rows[0].n).toBe(
+      0,
+    );
   });
 
   it('rolls back on error', async () => {
@@ -156,30 +206,38 @@ describeL('role and setting', () => {
 });
 
 describeL('no query path can skip RLS', () => {
-  const escapes = ['SET ROLE NONE', 'RESET ROLE', 'SET SESSION AUTHORIZATION DEFAULT', `SELECT set_config('role', 'none', false)`];
-  it.each(escapes)('%s inside withTenant errors or still sees only own rows, and does not poison the pool', async (stmt) => {
-    const single = tenancy.createTenantPool(loginUrl, { max: 1 });
-    try {
-      let seen: number | undefined;
+  const escapes = [
+    'SET ROLE NONE',
+    'RESET ROLE',
+    'SET SESSION AUTHORIZATION DEFAULT',
+    `SELECT set_config('role', 'none', false)`,
+  ];
+  it.each(escapes)(
+    '%s inside withTenant errors or still sees only own rows, and does not poison the pool',
+    async (stmt) => {
+      const single = tenancy.createTenantPool(loginUrl, { max: 1 });
       try {
-        await single.withTenant(A, async (c) => {
-          await c.query(stmt).catch(() => {});
-          seen = (await c.query(`SELECT count(*)::int AS n FROM companies`)).rows[0].n;
-        });
-      } catch {
-        /* refusing is fine */
+        let seen: number | undefined;
+        try {
+          await single.withTenant(A, async (c) => {
+            await c.query(stmt).catch(() => {});
+            seen = (await c.query(`SELECT count(*)::int AS n FROM companies`)).rows[0].n;
+          });
+        } catch {
+          /* refusing is fine */
+        }
+        if (seen !== undefined) expect(seen).toBe(1);
+        // the next checkout of the (single) connection is raah_app and sees only its tenant
+        const r = await single.withTenant(B, async (c) => ({
+          u: (await c.query('SELECT current_user::text AS u')).rows[0].u,
+          ids: (await c.query('SELECT id FROM companies')).rows.map((x) => x.id),
+        }));
+        expect(r).toEqual({ u: 'raah_app', ids: [B] });
+      } finally {
+        await single.end();
       }
-      if (seen !== undefined) expect(seen).toBe(1);
-      // the next checkout of the (single) connection is raah_app and sees only its tenant
-      const r = await single.withTenant(B, async (c) => ({
-        u: (await c.query('SELECT current_user::text AS u')).rows[0].u,
-        ids: (await c.query('SELECT id FROM companies')).rows.map((x) => x.id),
-      }));
-      expect(r).toEqual({ u: 'raah_app', ids: [B] });
-    } finally {
-      await single.end();
-    }
-  });
+    },
+  );
 
   it('SET ROLE NONE makes withTenant fail (the role is verified before COMMIT)', async () => {
     await expect(as(A, (c) => c.query('SET ROLE NONE'))).rejects.toThrow(/role changed/);
@@ -205,7 +263,9 @@ describeL('no query path can skip RLS', () => {
   });
 
   it('rejects a connection string (or config) that sets `options`', () => {
-    expect(() => tenancy.createTenantPool(`${loginUrl}?options=-c%20search_path%3Dpublic`)).toThrow(/options/);
+    expect(() => tenancy.createTenantPool(`${loginUrl}?options=-c%20search_path%3Dpublic`)).toThrow(
+      /options/,
+    );
     expect(() => tenancy.createTenantPool(loginUrl, { options: '-c x=1' } as never)).toThrow(/options/);
   });
 
@@ -250,9 +310,9 @@ describeL('missing or malformed tenant is refused', () => {
   it('an unset tenant cannot write', async () => {
     const c = await raw.connect();
     try {
-      await expect(c.query(`INSERT INTO outlets (company_id, number, name) VALUES ($1, 'O-9', 'x')`, [A])).rejects.toThrow(
-        /row-level security/,
-      );
+      await expect(
+        c.query(`INSERT INTO outlets (company_id, number, name) VALUES ($1, 'O-9', 'x')`, [A]),
+      ).rejects.toThrow(/row-level security/);
     } finally {
       c.release();
     }
@@ -283,7 +343,8 @@ describeL('two companies, specific rows', () => {
         depots: (await c.query('SELECT company_id FROM depots')).rows,
         companies: (await c.query('SELECT id FROM companies')).rows,
         events: (await c.query('SELECT company_id FROM events')).rows,
-        other: (await c.query('SELECT count(*)::int AS n FROM outlets WHERE company_id = $1', [other])).rows[0].n,
+        other: (await c.query('SELECT count(*)::int AS n FROM outlets WHERE company_id = $1', [other]))
+          .rows[0].n,
       }));
       expect(r.outlets.map((x) => x.company_id)).toEqual([me]);
       expect(r.depots.map((x) => x.company_id)).toEqual([me]);
@@ -300,7 +361,9 @@ describeL('two companies, specific rows', () => {
       updCo: (await c.query(`UPDATE companies SET name = 'hacked' WHERE id = $1`, [B])).rowCount,
     }));
     expect(r).toEqual({ upd: 0, del: 0, updCo: 0 });
-    const left = (await su.query(`SELECT count(*)::int AS n FROM outlets WHERE company_id = $1 AND name = 'hacked'`, [B])).rows[0].n;
+    const left = (
+      await su.query(`SELECT count(*)::int AS n FROM outlets WHERE company_id = $1 AND name = 'hacked'`, [B])
+    ).rows[0].n;
     expect(left).toBe(0);
   });
 
@@ -308,7 +371,9 @@ describeL('two companies, specific rows', () => {
     await expect(
       as(A, (c) => c.query(`INSERT INTO outlets (company_id, number, name) VALUES ($1, 'O-2', 'x')`, [B])),
     ).rejects.toThrow(/row-level security/);
-    await expect(as(A, (c) => c.query(`UPDATE outlets SET company_id = $1`, [B]))).rejects.toThrow(/row-level security/);
+    await expect(as(A, (c) => c.query(`UPDATE outlets SET company_id = $1`, [B]))).rejects.toThrow(
+      /row-level security/,
+    );
     await expect(
       as(A, (c) =>
         c.query(
@@ -330,8 +395,14 @@ describeL('two companies, specific rows', () => {
   });
 
   it('a tenant that does not exist sees nothing', async () => {
-    const n = await as('33333333-3333-4333-8333-333333333333', async (c) =>
-      (await c.query(`SELECT (SELECT count(*) FROM outlets)::int + (SELECT count(*) FROM depots)::int AS n`)).rows[0].n,
+    const n = await as(
+      '33333333-3333-4333-8333-333333333333',
+      async (c) =>
+        (
+          await c.query(
+            `SELECT (SELECT count(*) FROM outlets)::int + (SELECT count(*) FROM depots)::int AS n`,
+          )
+        ).rows[0].n,
     );
     expect(n).toBe(0);
   });
@@ -370,7 +441,11 @@ describeL('every table', () => {
       expect(seenB, `${t} as B`).toEqual({ a: 0, b: truth.b, g: truth.g });
       const c = await raw.connect();
       try {
-        const none = (await c.query(`SELECT count(*) FILTER (WHERE company_id IS NOT NULL)::int AS n FROM public.${ident(t)}`)).rows[0].n;
+        const none = (
+          await c.query(
+            `SELECT count(*) FILTER (WHERE company_id IS NOT NULL)::int AS n FROM public.${ident(t)}`,
+          )
+        ).rows[0].n;
         expect(none, `${t} with no tenant`).toBe(0);
       } finally {
         c.release();
@@ -409,18 +484,64 @@ describeL('every table', () => {
     const byTable = new Map<string, typeof rows>();
     for (const r of rows) byTable.set(r.t, [...(byTable.get(r.t) ?? []), r]);
     expect(byTable.size).toBeGreaterThan(30);
+    const configTables = new Set([
+      'status_definitions',
+      'status_transitions',
+      'failure_reasons',
+      'payment_types',
+    ]);
     const problems: string[] = [];
     for (const [t, ps] of byTable) {
       const real = ps.filter((p) => p.polname);
       if (real.length === 0) problems.push(`${t}: no policy`);
       for (const p of real) {
         const exprs = [p.qual, p.chk].filter(Boolean) as string[];
-        if (exprs.some((e) => /^\(?true\)?$/i.test(e.trim()))) problems.push(`${t}.${p.polname}: permissive (true)`);
-        // writes must be company-scoped; reads may additionally expose NULL-company global defaults
-        if (p.polcmd !== 'r' && !exprs.every((e) => /company_id/.test(e))) problems.push(`${t}.${p.polname}: not company-scoped`);
-        if (p.polcmd === 'r' && !/company_id/.test(p.qual ?? '')) problems.push(`${t}.${p.polname}: read not company-scoped`);
+        if (exprs.some((e) => /^\(?true\)?$/i.test(e.trim())))
+          problems.push(`${t}.${p.polname}: permissive (true)`);
+        const own = t === 'companies' ? '(id = app.company_id())' : '(company_id = app.company_id())';
+        const readDefaults = '((company_id IS NULL) OR (company_id = app.company_id()))';
+        const isConfigRead = p.polcmd === 'r' && configTables.has(t);
+        const want = isConfigRead ? readDefaults : own;
+        // exact expressions (a loose regex would accept e.g. company_id IS NOT NULL)
+        if (p.qual !== want) problems.push(`${t}.${p.polname}: qual ${p.qual} != ${want}`);
+        if (!isConfigRead && p.chk !== own) problems.push(`${t}.${p.polname}: with check ${p.chk} != ${own}`);
+        if (isConfigRead && p.chk) problems.push(`${t}.${p.polname}: unexpected with check`);
       }
     }
     expect(problems).toEqual([]);
+  });
+
+  // Every table raah_app can touch, in every schema, must have RLS or be on this explicit allow-list of global
+  // tables. A new table that misses RLS fails here instead of escaping the tenant-leak suite.
+  // TODO(follow-up issue: restrict raah_app on auth.* by giving Better Auth its own role or narrowing the grants):
+  // auth.* currently has full DML with no RLS, so any tenant transaction can read every user/session/account.
+  const GLOBAL_NO_RLS = new Set([
+    'auth.user',
+    'auth.session',
+    'auth.account',
+    'auth.verification',
+    'public.spatial_ref_sys', // PostGIS reference data, not tenant data
+    'public.geography_columns', // PostGIS catalog views
+    'public.geometry_columns',
+  ]);
+  it('every table raah_app has any privilege on has RLS, or is on the explicit global allow-list', async () => {
+    const { rows } = await su.query(
+      `SELECT n.nspname || '.' || c.relname AS t, c.relrowsecurity AS rls
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r','p','v','m','f')
+          AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+          AND has_any_column_privilege('raah_app', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+          AND NOT (c.relispartition)`,
+    );
+    expect(rows.length).toBeGreaterThan(30);
+    const unprotected = rows.filter((r) => !r.rls && !GLOBAL_NO_RLS.has(r.t)).map((r) => r.t);
+    expect(unprotected).toEqual([]);
+    // the allow-list must not go stale
+    const seen = new Set(rows.map((r) => r.t));
+    expect(
+      [...GLOBAL_NO_RLS].filter(
+        (t) => !seen.has(t) && !t.startsWith('auth.') && t !== 'public.spatial_ref_sys',
+      ),
+    ).toEqual([]);
   });
 });

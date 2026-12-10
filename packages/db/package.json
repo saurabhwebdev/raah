@@ -7,6 +7,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "test:db": "bash scripts/test-db.sh",
+    "test:tenant-leak": "vitest run -c vitest.db.config.ts test/tenancy.db.test.ts",
     "migrate": "node-pg-migrate --migrations-dir migrations --migrations-schema migrations --create-migrations-schema --check-order",
     "seed": "tsx src/seed.ts"
   },
