@@ -42,6 +42,24 @@ ssh -L 4300:127.0.0.1:4300 <user>@<server>
 # then open http://localhost:4300/?token=<OFFICE_TOKEN>   (sets a cookie for 30 days)
 ```
 
+## Web access (through the server's Caddy)
+
+`https://raah-office.103-67-236-35.sslip.io` (sslip.io resolves to this server; Caddy gets the HTTPS certificate).
+Two locks: Caddy basic auth (user `saurabh`, password `OFFICE_BASIC_AUTH_PASSWORD` in the git-ignored `.env`) and the
+office token (`/?token=<OFFICE_TOKEN>` once; a cookie remembers it for 30 days). The office itself stays bound to
+127.0.0.1:4300; Caddy proxies to it, adds noindex and security headers, and passes WebSockets through.
+
+The Caddy site block lives in `ops/caddy/raah-office.caddy` (git-ignored because it contains the password hash).
+`/etc/caddy/Caddyfile` is root-owned, so adding it needs sudo:
+
+```bash
+sudo cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak.$(date +%s)
+sudo tee -a /etc/caddy/Caddyfile < ops/caddy/raah-office.caddy > /dev/null
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo systemctl reload caddy          # graceful reload, other sites keep running
+ops/caddy/check-sites.sh             # compares every other site's status with the saved baseline
+```
+
 ## Run / develop
 
 ```bash
