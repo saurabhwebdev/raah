@@ -102,6 +102,11 @@ items from Tally exports into outlets/items via the normal import screen with a 
 | `TrafficSource` | learned cells from our GPS + configured factors | Google Routes / TomTom / HERE / Mappls matrices |
 | `Storage` | S3-compatible (MinIO in dev) | |
 
+Interfaces live in `packages/domain/src/providers/` (`types.ts`). Console adapters
+(`ConsoleMessagingProvider`, `ConsoleSmsProvider`) log and record sends in `.sent` for test assertions; the SMS
+console adapter exposes a fixed OTP (`fixedOtp`, default `123456`). Every adapter must pass the contract suites in
+`providers/contract/`.
+
 ## Other integrations
 
 - **Maps:** MapLibre GL JS with OpenFreeMap tiles (style `https://tiles.openfreemap.org/styles/liberty`),
