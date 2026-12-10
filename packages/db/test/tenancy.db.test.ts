@@ -546,9 +546,7 @@ describeL('every table', () => {
     expect(unprotected).toEqual([]);
     // the allow-list must not go stale
     const seen = new Set(rows.map((r) => r.t));
-    expect(
-      [...GLOBAL_NO_RLS].filter((t) => !seen.has(t) && t !== 'public.spatial_ref_sys'),
-    ).toEqual([]);
+    expect([...GLOBAL_NO_RLS].filter((t) => !seen.has(t) && t !== 'public.spatial_ref_sys')).toEqual([]);
   });
 });
 
@@ -557,19 +555,27 @@ const AUTH_TABLES = ['user', 'session', 'account', 'verification'];
 
 describeL('raah_app has no access to auth.*', () => {
   it.each(AUTH_TABLES)('SELECT from auth.%s inside withTenant fails with permission denied', async (t) => {
-    await expect(as(A, (c) => c.query(`SELECT * FROM auth.${ident(t)}`))).rejects.toThrow(/permission denied/);
+    await expect(as(A, (c) => c.query(`SELECT * FROM auth.${ident(t)}`))).rejects.toThrow(
+      /permission denied/,
+    );
   });
 
-  it.each(AUTH_TABLES)('INSERT/UPDATE/DELETE on auth.%s inside withTenant fail with permission denied', async (t) => {
-    for (const sql of [
-      `INSERT INTO auth.${ident(t)} DEFAULT VALUES`,
-      `UPDATE auth.${ident(t)} SET id = id`,
-      `DELETE FROM auth.${ident(t)}`,
-      `TRUNCATE auth.${ident(t)}`,
-    ]) {
-      await expect(as(A, (c) => c.query(sql)), sql).rejects.toThrow(/permission denied/);
-    }
-  });
+  it.each(AUTH_TABLES)(
+    'INSERT/UPDATE/DELETE on auth.%s inside withTenant fail with permission denied',
+    async (t) => {
+      for (const sql of [
+        `INSERT INTO auth.${ident(t)} DEFAULT VALUES`,
+        `UPDATE auth.${ident(t)} SET id = id`,
+        `DELETE FROM auth.${ident(t)}`,
+        `TRUNCATE auth.${ident(t)}`,
+      ]) {
+        await expect(
+          as(A, (c) => c.query(sql)),
+          sql,
+        ).rejects.toThrow(/permission denied/);
+      }
+    },
+  );
 
   it('the catalog shows no privilege of any kind for raah_app on any auth table or column', async () => {
     const { rows } = await su.query(
@@ -610,7 +616,9 @@ describeL('the Better Auth role (raah_auth)', () => {
     const r = await su.query(
       `SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = 'raah_auth'`,
     );
-    expect(r.rows).toEqual([{ rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false }]);
+    expect(r.rows).toEqual([
+      { rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false },
+    ]);
     const m = await su.query(
       `SELECT pg_has_role('raah_auth', 'raah_app', 'MEMBER') AS a, pg_has_role('raah_app', 'raah_auth', 'MEMBER') AS b`,
     );
@@ -619,7 +627,9 @@ describeL('the Better Auth role (raah_auth)', () => {
 
   it('can read and write auth.* (user, session, account, verification)', async () => {
     await asAuth(async (c) => {
-      await c.query(`INSERT INTO auth."user" (id, name, email) VALUES ('u-f04b', 'Test', 'f04b@example.test')`);
+      await c.query(
+        `INSERT INTO auth."user" (id, name, email) VALUES ('u-f04b', 'Test', 'f04b@example.test')`,
+      );
       const u = await c.query(`SELECT id FROM auth."user" WHERE id = 'u-f04b'`);
       expect(u.rows).toHaveLength(1);
       await c.query(`UPDATE auth."user" SET name = 'Renamed' WHERE id = 'u-f04b'`);
@@ -642,9 +652,10 @@ describeL('the Better Auth role (raah_auth)', () => {
 
   it('has no privileges on tenant tables such as outlets, companies, events', async () => {
     for (const t of ['outlets', 'companies', 'events', 'depots']) {
-      await expect(asAuth((c) => c.query(`SELECT * FROM public.${ident(t)}`)), t).rejects.toThrow(
-        /permission denied/,
-      );
+      await expect(
+        asAuth((c) => c.query(`SELECT * FROM public.${ident(t)}`)),
+        t,
+      ).rejects.toThrow(/permission denied/);
     }
   });
 
