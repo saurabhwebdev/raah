@@ -1,0 +1,48 @@
+# Raah dev services. Project name "raah" => all containers/networks/volumes prefixed raah_.
+# All ports bound to 127.0.0.1 only; host ports chosen to avoid existing apps.
+name: raah
+
+services:
+  postgis:
+    image: postgis/postgis:16-3.4
+    env_file: .env
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    cpus: 2
+    mem_limit: 4g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U raah -d raah"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    command: osrm-routed --algorithm mld --max-table-size 3000 /data/western-zone-latest.osrm
+    volumes:
+      - ./osrm-data:/data:ro
+    ports:
+      - "127.0.0.1:5001:5000"
+    restart: unless-stopped
+    cpus: 4
+    mem_limit: 12g
+
+  vroom:
+    image: ghcr.io/vroom-project/vroom-docker:v1.14.0
+    environment:
+      VROOM_ROUTER: osrm
+    volumes:
+      - ./vroom-conf:/conf
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      - osrm
+    restart: unless-stopped
+    cpus: 4
+    mem_limit: 4g
+
+volumes:
+  pgdata:

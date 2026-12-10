@@ -1,0 +1,11 @@
+OSRM matrix 501x501 in 11.9s
+fleet 13 {'vans_used': 13, 'unassigned': 76, 'tw_violations': 0, 'shift_overruns': 1}
+fleet 14 {'vans_used': 14, 'unassigned': 47, 'tw_violations': 0, 'shift_overruns': 2}
+fleet 15 {'vans_used': 15, 'unassigned': 22, 'tw_violations': 0, 'shift_overruns': 5}
+fleet 16 {'vans_used': 16, 'unassigned': 5, 'tw_violations': 0, 'shift_overruns': 3}
+fleet 17 {'vans_used': 17, 'unassigned': 0, 'tw_violations': 0, 'shift_overruns': 1}
+fleet 18 {'vans_used': 18, 'unassigned': 0, 'tw_violations': 0, 'shift_overruns': 0}
+rt_baseline {'plan': 'Manual baseline', 'vans_used': 12, 'fleet': 12, 'total_km': 1142.7, 'drive_h': 46.6, 'route_h': 179.7, 'avg_load_pct': 89.7, 'longest_route_h': 18.8, 'latest_return': '27:17', 'shift_overruns': 11, 'unassigned': 5, 'tw_violations': 166, 'late_min_total': 29311.6, 'runtime_s': 0.0}
+rt_vroom_ff {'plan': 'VROOM, free-flow times', 'vans_used': 12, 'fleet': 12, 'total_km': 792.0, 'drive_h': 35.5, 'route_h': 132.4, 'avg_load_pct': 82.2, 'longest_route_h': 11.6, 'latest_return': '20:13', 'shift_overruns': 12, 'unassigned': 58, 'tw_violations': 13, 'late_min_total': 372.3, 'runtime_s': 72.2, 'promise_avg_late_min': 30.0, 'promise_max_late_min': 64.0, 'promise_p90_late_min': 53.0, 'promise_over15_pct': 85.1}
+rt_vroom_traffic {'plan': 'VROOM, traffic-aware + repair', 'vans_used': 12, 'fleet': 12, 'total_km': 735.8, 'drive_h': 30.9, 'route_h': 119.9, 'avg_load_pct': 75.6, 'longest_route_h': 10.7, 'latest_return': '19:09', 'shift_overruns': 4, 'unassigned': 97, 'tw_violations': 0, 'late_min_total': 0.0, 'runtime_s': 326.5, 'promise_avg_late_min': -1.7, 'promise_max_late_min': 27.8, 'promise_p90_late_min': 2.7, 'promise_over15_pct': 0.2}
+rt_vroom_traffic_fleet {'plan': 'VROOM, traffic-aware, 18 vans', 'vans_used': 18, 'fleet': 18, 'total_km': 1056.4, 'drive_h': 45.5, 'route_h': 160.0, 'avg_load_pct': 59.8, 'longest_route_h': 10.5, 'latest_return': '18:58', 'shift_overruns': 0, 'unassigned': 0, 'tw_violations': 0, 'late_min_total': 0.0, 'runtime_s': 160.1, 'promise_avg_late_min': -5.2, 'promise_max_late_min': 29.6, 'promise_p90_late_min': 2.8, 'promise_over15_pct': 3.0}

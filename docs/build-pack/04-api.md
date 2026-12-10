@@ -1,0 +1,155 @@
+# 04 - API
+
+One REST API serves the web app, the driver app's online calls, and customer integrations.
+Base path `/api/v1`. JSON only. All ids are uuids; responses also include the readable `number`.
+
+## Auth
+
+| Caller | How | Tenant |
+|---|---|---|
+| Web app | Better Auth session cookie (httpOnly, SameSite=Lax), email + password or email OTP | Header `X-Company-Id` (must match a membership); default = last used |
+| Driver app | Better Auth phone-number OTP, bearer session token kept in secure storage | Company from the driver's membership |
+| Integrations | `Authorization: Bearer rk_live_...` or `rk_test_...` API key | Company of the key |
+
+- API keys: shown once, stored as sha256, prefix visible (`rk_live_ab12`). Scopes: `orders:write`,
+  `orders:read`, `outlets:write`, `outlets:read`, `trips:read`, `payments:read`, `webhooks:manage`.
+- **Test mode** (`rk_test_`): writes go to the same tables flagged `custom.test = true` and are excluded from
+  plans, reports and webhooks to live endpoints. (Assumption; see open questions.)
+- Every request runs in one transaction that first calls `set_config('app.company_id', ..., true)`.
+- Role checks happen in the API (see the role column); RLS is the second wall.
+
+Roles: **O** owner, **A** admin, **D** dispatcher, **C** accountant (cash/payments), **R** driver, **V** viewer, **K** API key.
+
+## Conventions
+
+- **Pagination:** cursor-based. `?limit=50` (max 200) `&cursor=<opaque>`. Response:
+  `{ "data": [...], "next_cursor": "..." | null }`.
+- **Filters:** plain query params: `?status=ready,planned&delivery_date=2026-12-11&depot_id=...`,
+  ranges as `created_after` / `created_before`, search as `q=`. Sort with `sort=-created_at`.
+- **Money:** integers in paise (`"total_paise": 125000`). **Time:** ISO 8601 with offset.
+  **Points:** `{ "lat": 18.52, "lng": 73.85 }`.
+- **Custom fields:** `custom: {...}` object, validated against the company's field definitions.
+- **Idempotency:** `Idempotency-Key` header (any unique string, kept 24 h in `idempotency_keys`). Same key +
+  same body returns the stored response; same key + different body returns 409. Required where marked **IK**.
+- **Errors:** HTTP status + body
+  ```json
+  { "error": { "code": "invalid_transition", "message": "Stop STP-000123 is delivered; cannot mark failed.",
+               "details": { "from": "delivered", "to": "failed" }, "request_id": "req_..." } }
+  ```
+  Codes: `validation_failed` (422, `details.fields`), `not_found` (404), `forbidden` (403), `unauthenticated`
+  (401), `conflict` (409), `invalid_transition` (409), `idempotency_mismatch` (409), `rate_limited` (429),
+  `internal` (500).
+- **Rate limits:** 600 req/min per API key, 120 req/min per user for writes. `Retry-After` on 429.
+
+## Endpoints
+
+| Resource | Method + path | Purpose | Roles | IK |
+|---|---|---|---|---|
+| Company | `GET /company` / `PATCH /company` | Read / update profile, GSTIN, timezone | all / O A | |
+| Members | `GET /members`, `POST /members/invite`, `PATCH /members/{id}`, `DELETE /members/{id}` | Manage users and roles | O A | |
+| Settings | `GET /settings`, `PUT /settings/{key}` | Company settings incl. custom field definitions | O A | |
+| Config | `GET /config/{statuses,transitions,failure-reasons,payment-types}`, `POST`/`PATCH` same | Read effective config (defaults + overrides), add overrides | all / O A | |
+| Depots | `GET/POST /depots`, `GET/PATCH /depots/{id}` | Depots incl. loading bays, shift, buffer | O A D(read) | |
+| Zones | `GET/POST /zones`, `PATCH /zones/{id}` | Zones, traffic factor, parking minutes | O A D | |
+| Traffic profiles | `GET/POST /traffic-profiles`, `PATCH /traffic-profiles/{id}`, `POST /traffic-profiles/{id}/calibrate` | Hourly factors; run calibration job | O A | |
+| Vehicles | `GET/POST /vehicles`, `PATCH /vehicles/{id}` | Vans and capacities | O A D | |
+| Drivers | `GET/POST /drivers`, `PATCH /drivers/{id}` | Drivers; creating one sends an app invite by WhatsApp/SMS | O A D | |
+| Outlets | `GET/POST /outlets`, `GET/PATCH /outlets/{id}`, `POST /outlets/{id}/geocode`, `POST /outlets/merge` | Outlets, re-geocode, merge duplicates | O A D K | POST |
+| Items | `GET/POST /items`, `PATCH /items/{id}` | Products | O A D K | POST |
+| Imports | `POST /imports` (upload), `POST /imports/{id}/mapping`, `GET /imports/{id}` (preview, errors, duplicates), `POST /imports/{id}/commit` | CSV/Excel import with column mapping | O A D | commit |
+| Import mappings | `GET/POST /import-mappings`, `PATCH/DELETE /import-mappings/{id}` | Saved column mappings | O A D | |
+| Orders | `GET/POST /orders`, `GET/PATCH /orders/{id}`, `POST /orders/{id}/cancel`, `POST /orders/bulk` (max 1,000) | Create and manage orders | O A D K | POST, bulk |
+| Plan runs | `POST /plan-runs` (`{depot_id, date, vehicle_ids?, split_by_zone?}`), `GET /plan-runs/{id}` (trips, unassigned + reasons, stats), `POST /plan-runs/{id}/apply`, `POST /plan-runs/{id}/discard` | Plan a day, review, apply | O A D | POST, apply |
+| Trips | `GET /trips?date=&depot_id=`, `GET /trips/{id}` (stops, geometry), `PATCH /trips/{id}` (driver/vehicle), `POST /trips/{id}/transition` (`{to}`) | Day's trips; load, start, close | O A D C V K(read) R(own) | transition |
+| Stops | `GET /stops/{id}`, `POST /stops/{id}/move` (`{trip_id, seq}`), `POST /stops/{id}/transition`, `POST /trips/{id}/resequence` | Manual changes during the day | O A D | yes |
+| Delivery (driver) | `POST /stops/{id}/arrive`, `/start-unloading`, `/deliver` (lines, payment, proofs), `/fail` (reason, next action), `/depart` | Driver actions when online (same commands as sync) | R | yes |
+| Proof upload | `POST /proofs/{id}/upload-url` -> presigned S3 PUT; `POST /proofs/{id}/uploaded` | Photo/signature files | R | yes |
+| Payments | `GET /payments`, `POST /payments/{id}/verify`, `/void`, `/bounce` | Accountant checks | O A C | yes |
+| Cash handovers | `GET /cash-handovers?date=`, `POST /cash-handovers/{id}/submit` (R), `/settle` (`{counted_paise, denominations, note}`) | End of day cash | R(own) C A O | yes |
+| Returns / crates | `GET /returns`, `GET /outlets/{id}/crates` | Returns and crate balance | O A D C | |
+| Exceptions | `GET /exceptions?date=` | Late stops, failed visits, location mismatches, cash differences, sync problems | O A D | |
+| Live | `GET /live?depot_id=` (snapshot) + WebSocket `/ws` | Van positions, ETAs, stop statuses | O A D V | |
+| GPS | `POST /gps` (batch of pings) | Driver location (also via sync) | R | |
+| Events | `GET /events?entity_type=&entity_id=&after_seq=` | Audit trail / integration catch-up | O A K | |
+| Invoices | `GET /invoices?order_id=`, `GET /invoices/{id}/pdf` | GST invoice / challan PDFs | O A C K(read) | |
+| Reports | `GET /reports/{daily-summary,driver-performance,outlet-service,time-at-shop,cash,plan-vs-actual}?from=&to=` | JSON + `?format=csv` | O A D C V | |
+| API keys | `GET/POST /api-keys`, `DELETE /api-keys/{id}` | Manage keys | O A | |
+| Webhooks | `GET/POST /webhooks`, `PATCH/DELETE /webhooks/{id}`, `POST /webhooks/{id}/test`, `GET /webhooks/{id}/deliveries`, `POST /webhook-deliveries/{id}/retry` | Manage endpoints | O A K(webhooks:manage) | |
+
+WebSocket `/ws`: authenticated with the session; client subscribes to `depot:{id}` channels. The hub
+LISTENs on `raah_events`, filters by company and depot, loads the changed row and pushes
+`{type, entity, data}`. Clients re-fetch the snapshot after reconnecting (`after_seq` catch-up).
+
+## Webhooks
+
+Events v1: `order.created`, `order.updated`, `stop.delivered` (includes lines delivered, payment, proof URLs),
+`stop.failed` (reason, next action), `trip.completed`, `cash.settled`.
+
+```
+POST <endpoint url>
+Content-Type: application/json
+Raah-Event: stop.delivered
+Raah-Delivery: <webhook_delivery id>
+Raah-Timestamp: 1765372800
+Raah-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + raw_body)>
+
+{ "id": "<event id>", "type": "stop.delivered", "created_at": "...", "company_id": "...", "data": { ... } }
+```
+
+- Receivers must check the signature and reject timestamps older than 5 minutes.
+- Retries with backoff: 1 min, 5 min, 30 min, 2 h, 6 h, 24 h, then `dead`. Endpoint auto-disabled after
+  20 consecutive dead deliveries (owner notified).
+- At-least-once delivery: receivers dedupe on the event `id`.
+- Order of delivery is not guaranteed; use `created_at` / `GET /events?after_seq=` to catch up.
+
+## Driver app sync contract (PowerSync)
+
+The driver app works fully offline for the whole day. PowerSync streams rows down from Postgres to SQLite on
+the phone; the phone writes to a local upload queue that PowerSync sends to our API.
+
+**Download buckets** (sync rules, per driver):
+
+| Bucket | Contents |
+|---|---|
+| `driver_profile` | the driver row, company name, language, cash limit |
+| `config` | effective statuses, transitions, failure reasons, payment types for the company |
+| `my_trips` | trips where `driver_id = me` and `trip_date` in [today - 1, today + 1] |
+| `my_stops` | stops, stop_orders, orders, order_lines for those trips |
+| `my_outlets` | outlets on those stops (name, phone, location, hours, balance, credit limit, crates) |
+| `my_items` | items appearing in those order lines |
+| `my_money` | my payments and cash handover for today |
+
+**Upload queue** (writes from the phone). Each entry is a command, not a raw row edit:
+
+```json
+{ "op": "stop.deliver", "idempotency_key": "<uuid made on the phone>", "occurred_at": "2026-12-11T10:42:07+05:30",
+  "stop_id": "...", "lines": [{"order_line_id": "...", "qty_delivered": 8, "reason_code": "damaged", "qty_returned": 2}],
+  "payment": {"type": "cash", "amount_paise": 84000}, "crates": {"out": 3, "in": 2},
+  "proof_ids": ["..."], "location": {"lat": 18.52, "lng": 73.85, "accuracy_m": 12} }
+```
+
+Commands: `trip.load`, `trip.start`, `stop.arrive`, `stop.start_unloading`, `stop.deliver`, `stop.fail`,
+`stop.depart`, `proof.create`, `payment.create`, `cash.submit`, `gps.batch`.
+
+**Server rules for uploads**
+- Idempotent: a repeated `idempotency_key` returns the original result and changes nothing.
+- Commands apply in the order the phone created them, per stop.
+- Validation uses the state at `occurred_at` order, not arrival order.
+
+**Conflict rules**
+- Office wins on planning fields (sequence, trip, vehicle, outlet details). Phone wins on what happened at
+  the shop (timestamps, quantities, payment, proofs), because the driver was there.
+- If the dispatcher moved or skipped a stop while the driver was offline and the driver then delivered it,
+  the delivery is **accepted** (goods are gone) and an exception "delivered after reassignment" is raised.
+- If a command is invalid (e.g. deliver on a cancelled order, payment over the open amount, credit over
+  limit without approval), the server stores it as **rejected** with a reason and the phone shows it under
+  **Needs attention**. Nothing the driver entered is silently dropped.
+- Clock skew: if `occurred_at` is more than 10 minutes in the future of server time, the server uses its own
+  time and flags the device in exceptions.
+
+**Needs attention** (driver app screen + dispatcher exceptions): rejected commands, photos not uploaded after
+2 hours online, phone storage low, app version too old, last sync more than 30 minutes ago while the trip is
+in progress (shown to the dispatcher).
+
+Photos are uploaded separately (presigned URL) after the command syncs; the proof row tracks
+`upload_status`. A delivery is valid without the photo file arriving yet.

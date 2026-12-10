@@ -1,0 +1,31 @@
+OSRM matrix 501x501 in 12.0s
+A 12 vans: served 406
+0 12 vans: served 388
+  A 15 vans: served 482 late 0 over 0
+  A 16 vans: served 500 late 0 over 0
+  0 16 vans: served 484 late 0 over 0
+B6 12 vans: served 398
+  0 17 vans: served 500 late 0 over 0
+B12 12 vans: served 403
+  B6 16 vans: served 494 late 1 over 0
+  B6 17 vans: served 500 late 0 over 0
+C 12 vans: served 337
+  C 18 vans: served 462 late 0 over 0
+  B12 15 vans: served 484 late 1 over 0
+  C 19 vans: served 477 late 0 over 0
+  C 20 vans: served 493 late 0 over 0
+  C 21 vans: served 500 late 0 over 0
+D 12 vans: served 356
+  B12 16 vans: served 500 late 0 over 0
+  D 17 vans: served 485 late 0 over 0
+  D 18 vans: served 500 late 0 over 0
+best: A: loading starts 07:00 16
+A-2 12 vans: served 454
+A+2 12 vans: served 363
+  A-2 14 vans: served 500 late 1 over 0
+  A+2 17 vans: served 484 late 0 over 0
+  A+2 18 vans: served 500 late 0 over 0
+  A-2 15 vans: served 500 late 1 over 0
+  A-2 16 vans: served 500 late 0 over 0
+done in 19.6 min
+EXIT=0

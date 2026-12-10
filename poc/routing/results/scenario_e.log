@@ -1,0 +1,5 @@
+OSRM matrix 501x501 in 11.9s
+E 12 vans: served 405
+  E 15 vans: served 486 late 0 over 0
+  E 16 vans: served 500 late 0 over 0
+E: 16 {'vans': 16, 'vans_used': 16, 'trips': 16, 'served': 500, 'unassigned': 0, 'km': 1031.6717, 'drive_h': 44.277655774305565, 'avg_load_pct': 67.41666666666667, 'last_back': '18:47', 'late_shops': 0, 'overruns': 0, 'plan_s': 39.25712251663208, 'ok': True}

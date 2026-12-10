@@ -1,0 +1,9 @@
+OSRM matrix 501x501 in 11.8s
+{'plan': 'Baseline (manual dispatcher)', 'vans_used': 12, 'total_km': 1142.7347, 'drive_h': 29.89944444444445, 'route_h': 147.39647222222226, 'avg_load_pct': 89.72222222222223, 'longest_route_h': 15.17502777777778, 'latest_return': '23:10', 'shift_overruns': 8, 'unassigned': 5, 'tw_violations': 75, 'runtime_s': 0.008565187454223633}
+{'plan': 'VROOM optimised (with time windows)', 'vans_used': 11, 'total_km': 865.1895000000001, 'drive_h': 23.85413888888889, 'route_h': 114.92016666666667, 'avg_load_pct': 96.12121212121214, 'longest_route_h': 10.99563888888889, 'latest_return': '18:59', 'shift_overruns': 0, 'unassigned': 0, 'tw_violations': 0, 'runtime_s': 34.23484921455383} {'loading': 13290, 'solving': 20905, 'routing': 0}
+{'plan': 'VROOM optimised (no time windows)', 'vans_used': 11, 'total_km': 814.4380000000001, 'drive_h': 22.736444444444444, 'route_h': 131.0355277777778, 'avg_load_pct': 94.84848484848486, 'longest_route_h': 14.45602777777778, 'latest_return': '22:27', 'shift_overruns': 8, 'unassigned': 0, 'tw_violations': 65, 'runtime_s': 27.13231110572815} {'loading': 11655, 'solving': 15438, 'routing': 0}
+scaling {'stops': 100, 'vans': 3, 'wall_s': 2.110968589782715, 'matrix_ms': 1065, 'solve_ms': 1016, 'unassigned': 0, 'vans_used': 3}
+scaling {'stops': 250, 'vans': 6, 'wall_s': 10.506078958511353, 'matrix_ms': 3853, 'solve_ms': 6618, 'unassigned': 0, 'vans_used': 6}
+scaling {'stops': 500, 'vans': 12, 'wall_s': 31.095963716506958, 'matrix_ms': 11219, 'solve_ms': 19833, 'unassigned': 0, 'vans_used': 11}
+scaling {'stops': 1000, 'vans': 24, 'wall_s': 103.73497700691223, 'matrix_ms': 36373, 'solve_ms': 67291, 'unassigned': 0, 'vans_used': 21}
+unreachable matrix pairs: 0

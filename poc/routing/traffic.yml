@@ -1,0 +1,40 @@
+# Raah routing POC - "realistic" mode settings.
+# EVERY NUMBER HERE IS AN ESTIMATE, not measured. They are placeholders to be calibrated
+# later with real GPS/trip data (planned vs actual times from the first pilot).
+
+# Light goods vehicles (Tata Ace / Bolero Pickup) are slower than the OSRM car profile.
+# Applied to every free-flow OSRM duration before the traffic factors.
+lgv_speed_factor: 1.10
+
+# Pune weekday time-of-day multipliers on free-flow travel time.
+# Key = hour range [start, end) in 24h; "default" covers every other hour.
+time_of_day:
+  - {from: 8,  to: 10, factor: 1.60}   # morning peak
+  - {from: 10, to: 12, factor: 1.35}
+  - {from: 12, to: 16, factor: 1.30}
+  - {from: 16, to: 17, factor: 1.40}
+  - {from: 17, to: 20, factor: 1.75}   # evening peak
+  - {default: true,    factor: 1.10}
+
+# Zone congestion multipliers (per outlet area). A leg uses the average of its
+# origin and destination zone factors. parking_min = extra minutes per stop to
+# park and walk in (added to the shop's service time).
+zones:
+  core:     {factor: 1.25, parking_min: 5, areas: ["Budhwar/Raviwar Peth", "Shivajinagar", "Swargate"]}
+  inner:    {factor: 1.10, parking_min: 4, areas: ["Kothrud", "Hadapsar", "Yerawada", "Kondhwa", "Katraj", "Bibwewadi", "Viman Nagar", "Kharadi"]}
+  outer:    {factor: 1.00, parking_min: 3, areas: ["Aundh", "Baner", "Warje", "Wanowrie", "Wakad"]}
+  pcmc:     {factor: 0.95, parking_min: 3, areas: ["Pimpri", "Chinchwad", "Nigdi", "Bhosari"]}
+depot_zone_factor: 1.10   # Hadapsar industrial area / Solapur Road
+
+# Depot loading: vans load in waves. Each wave takes loading_min; loading_bays vans load at once.
+# Shift starts 08:00, so wave 1 leaves 08:30, wave 2 at 09:00, wave 3 at 09:30.
+shift: {start: "08:00", end: "19:00"}
+loading_min: 30
+loading_bays: 4
+
+# Driver lunch break.
+lunch: {from: "13:00", to: "15:00", minutes: 30}
+
+# Repair pass: re-solve with tightened windows where the time-dependent simulation shows lateness.
+repair_iterations: 4
+repair_margin_min: 5

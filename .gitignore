@@ -1,0 +1,22 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python / node
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+
+# large or regenerable data
+osrm-data/
+vroom-conf/*.json
+vroom-conf/access.log
+poc/routing/results/*.json
+poc/routing/results/map.html
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/
