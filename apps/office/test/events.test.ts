@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fromHook, resolveRole, ticketFromBranch } from '../src/events.js';
+import { Deduper, fromHook, resolveRole, ticketFromBranch } from '../src/events.js';
 
 describe('hook payload -> OfficeEvent', () => {
   it('maps an Edit by a subagent, keeps the path relative and never stores file contents', () => {
@@ -84,5 +84,27 @@ describe('runner events', () => {
       verdict: 'approve',
     });
     expect(ev.ticket).toBe('F-01');
+  });
+});
+
+describe('dedupe', () => {
+  it('drops the second copy of the same hook event within 5 s, keeps later repeats and runner events', () => {
+    const d = new Deduper();
+    const e = fromHook(
+      {
+        hook_event_name: 'PostToolUse',
+        session_id: 's',
+        tool_name: 'Bash',
+        tool_input: { command: 'pnpm test' },
+      },
+      {},
+    );
+    const t = Date.parse('2026-12-10T10:00:00Z');
+    expect(d.isDuplicate(e, t)).toBe(false);
+    expect(d.isDuplicate(e, t + 300)).toBe(true);
+    expect(d.isDuplicate(e, t + 60_000)).toBe(false);
+    const r = fromHook({ hook_event_name: 'RunnerPhase', raah_summary: 'tests F-03' }, {});
+    expect(d.isDuplicate(r, t)).toBe(false);
+    expect(d.isDuplicate(r, t + 1)).toBe(false);
   });
 });
