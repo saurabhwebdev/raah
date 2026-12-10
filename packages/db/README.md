@@ -45,10 +45,16 @@ scripts.
 
 Application code gets database access only through `src/tenancy.ts`:
 
-- `createTenantPool(url, opts?)`: a `pg.Pool` whose every connection runs as `raah_app` (`-c role=raah_app` at
-  connection startup), even if the URL's user is a superuser. RLS therefore always applies.
-- `withTenant(pool, companyId, fn)`: `BEGIN; set_config('app.company_id', $1, true); fn(client); COMMIT`
-  (`ROLLBACK` on error). A missing or non-uuid `companyId` is rejected before touching the database. The
-  setting is transaction-local, so it never leaks to the next user of a pooled connection.
+- `createTenantPool(url, opts?)` returns a narrow handle `{ withTenant(companyId, fn), end() }`; there is no raw
+  `query()` / `connect()`. Connections run as `raah_app` (`-c role=raah_app`). A URL or config that sets `options`
+  is rejected (pg would let it silently replace the role).
+- **The URL's user must be a LOGIN role that is only a member of `raah_app`** (no superuser, no BYPASSRLS, owns
+  no tables), e.g. `CREATE ROLE raah_login LOGIN PASSWORD '...' IN ROLE raah_app;` per environment. Never use the
+  migration owner: it could `SET ROLE NONE` out of RLS. `withTenant` checks this on every transaction and refuses
+  (destroying the connection) before running `fn` if the login could bypass RLS.
+- `withTenant(companyId, fn)`: `BEGIN; set_config('app.company_id', $1, true); fn(client); COMMIT`
+  (`ROLLBACK` on error). A missing or non-uuid `companyId` is rejected before touching the database. It fails if
+  `fn` changed the session role, or swallowed an error so that the COMMIT was really a ROLLBACK. `DISCARD ALL`
+  runs before the connection returns to the pool. The `client` given to `fn` stops working once the transaction ends.
 
-With no tenant set, tenant tables return 0 rows and writes fail on RLS. No un-scoped client factory is exported.
+With no tenant set, tenant tables return 0 rows and writes fail on RLS.
