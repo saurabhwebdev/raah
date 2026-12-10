@@ -64,6 +64,23 @@ Limits (RLS on a GUC cannot close these; do not treat the post-checks as a guara
   only compares the final value. If `fn` commits itself, its work is already committed when `withTenant` throws.
 - The API's `DATABASE_URL` must be the `raah_login`-style role, never the migration owner. Do not create other
   `pg` pools in app code.
-- `auth.*` is currently readable/writable by every tenant transaction (tracked in #49, blocks F-05).
+- `raah_app` has no privileges in schema `auth` (F-04b). Better Auth uses its own role, see below.
 
 With no tenant set, tenant tables return 0 rows and writes fail on RLS.
+
+## Better Auth role (F-04b)
+
+Better Auth's tables (`auth.user`, `auth.session`, `auth.account`, `auth.verification`) have no `company_id` and
+no RLS, so they are **not** reachable as `raah_app`. Decision record: `docs/adr/0002-auth-role.md`.
+
+- Role `raah_auth` (NOLOGIN, created by migration `014`): `USAGE` on schema `auth`, `SELECT, INSERT, UPDATE,
+  DELETE` on the auth tables. No `TRUNCATE`, no DDL, nothing in `public` or `app`.
+- Per environment, create a LOGIN user that is only a member of `raah_auth`, e.g.
+  `CREATE ROLE raah_auth_login LOGIN PASSWORD '...' IN ROLE raah_auth;`. Better Auth gets its own `pg` pool with
+  that URL (`AUTH_DATABASE_URL`) and `search_path=auth`. Never give Better Auth the `raah_app` login or the
+  migration owner.
+- A new auth table (Better Auth plugin) needs `GRANT SELECT, INSERT, UPDATE, DELETE ... TO raah_auth` in the same
+  migration. Never grant anything on `auth` to `raah_app`; the tenant-leak suite in `test/tenancy.db.test.ts`
+  fails if `raah_app` can reach any table without RLS.
+- App code that needs user names or emails goes through a narrow `security definer` function in `app` scoped to
+  users with a membership in `app.company_id()`, never a grant on `auth`.
