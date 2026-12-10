@@ -12,6 +12,8 @@ import { createTenantPool, type TenantClient } from '@raah/db';
 export interface ApiOptions {
   /** LOGIN role that is only a member of raah_app (same as createTenantPool). */
   databaseUrl: string;
+  /** LOGIN role that is only a member of raah_auth: Better Auth's own pool (F-04b, docs/adr/0002-auth-role.md). */
+  authDatabaseUrl: string;
   secret: string;
   baseUrl: string;
   sendEmailOtp: (m: { email: string; otp: string; type: string }) => Promise<void>;
@@ -73,13 +75,13 @@ export function createApi(opts: ApiOptions): {
   handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   close: () => Promise<void>;
 } {
-  // Better Auth and the cross-company lookups use a plain raah_app connection (auth tables carry no RLS);
-  // everything touching tenant data goes through createTenantPool().withTenant.
-  const authPool = new pg.Pool({
-    connectionString: opts.databaseUrl,
-    options: '-c role=raah_app -c search_path=auth,public',
-  });
+  // Better Auth (and the auth.user "last used company" column) use their own raah_auth pool: raah_app has no
+  // access to auth.*. The cross-company membership lookup is a narrow security-definer function called as
+  // raah_app; everything touching tenant data goes through createTenantPool().withTenant.
+  const authPool = new pg.Pool({ connectionString: opts.authDatabaseUrl, options: '-c search_path=auth' });
   authPool.on('error', () => {});
+  const appPool = new pg.Pool({ connectionString: opts.databaseUrl, options: '-c role=raah_app' });
+  appPool.on('error', () => {});
   const tenants = createTenantPool(opts.databaseUrl);
 
   const auth = betterAuth({
@@ -101,7 +103,7 @@ export function createApi(opts: ApiOptions): {
   const authHandler = toNodeHandler(auth);
 
   async function membershipsOf(userId: string): Promise<Membership[]> {
-    const r = await authPool.query<Membership>(
+    const r = await appPool.query<Membership>(
       'SELECT company_id, company_name, role FROM app.user_memberships($1)',
       [userId],
     );
@@ -214,7 +216,7 @@ export function createApi(opts: ApiOptions): {
       }
     },
     async close() {
-      await Promise.all([tenants.end(), authPool.end()]);
+      await Promise.all([tenants.end(), authPool.end(), appPool.end()]);
     },
   };
 }

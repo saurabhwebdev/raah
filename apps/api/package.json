@@ -8,12 +8,13 @@
     "test": "vitest run --passWithNoTests",
     "dev": "tsx src/server.ts",
     "test:db": "vitest run -c vitest.db.config.ts",
+    "test:integration": "vitest run -c vitest.db.config.ts",
     "test:smoke": "vitest run --config vitest.smoke.config.ts"
   },
   "dependencies": {
+    "@raah/db": "workspace:*",
     "better-auth": "^1.7.30",
-    "pg": "^8.23.1",
-    "@raah/db": "workspace:*"
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",

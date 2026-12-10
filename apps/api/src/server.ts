@@ -13,11 +13,13 @@ function baseUrl(): string {
   return `http://127.0.0.1:${port}`;
 }
 
-// Auth + REST API need a raah_app login (APP_DATABASE_URL) and a secret; without them only /health is served.
+// Auth + REST API need a raah_app login (APP_DATABASE_URL), a raah_auth login (AUTH_DATABASE_URL) and a secret;
+// without them only /health is served.
 const api =
-  env.APP_DATABASE_URL && env.BETTER_AUTH_SECRET
+  env.APP_DATABASE_URL && env.AUTH_DATABASE_URL && env.BETTER_AUTH_SECRET
     ? createApi({
         databaseUrl: env.APP_DATABASE_URL,
+        authDatabaseUrl: env.AUTH_DATABASE_URL,
         secret: env.BETTER_AUTH_SECRET,
         baseUrl: baseUrl(),
         // Mail goes behind a provider interface later (build pack 06); until then OTPs are only printed in dev.

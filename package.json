@@ -12,7 +12,7 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test && pnpm test:repo",
     "test:repo": "node --test tests/repo/*.test.mjs",
-    "test:db": "pnpm --filter @raah/db test:db && pnpm --filter @raah/api test:db",
+    "test:db": "pnpm --filter @raah/db test:db",
     "migrate": "bash scripts/migrate.sh",
     "dev": "bash scripts/dev.sh",
     "seed": "bash scripts/seed.sh"

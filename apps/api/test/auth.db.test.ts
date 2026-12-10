@@ -6,6 +6,7 @@
 // Contract for the implementation (apps/api/src/api.ts):
 //   createApi({ databaseUrl, secret, baseUrl, sendEmailOtp }): { handler, close() }
 //     databaseUrl  LOGIN role that is only a member of raah_app (same as createTenantPool).
+//     authDatabaseUrl LOGIN role that is only a member of raah_auth (Better Auth's own pool).
 //     sendEmailOtp ({ email, otp, type }) => Promise<void>   (injected mail sender; tests capture the OTP)
 //     handler      node http (req,res) handler; Better Auth is mounted at /api/auth/* (email+password and
 //                  emailOTP plugins), the REST API at /api/v1/*.
@@ -37,6 +38,7 @@ if (!admin) throw new Error('TEST_DATABASE_ADMIN_URL is not set');
 const template = process.env.TEST_DATABASE_TEMPLATE ?? 'raah_agents_template';
 const dbName = `raah_f05_auth_${process.pid}`;
 const loginRole = `raah_login_f05_${process.pid}`;
+const authRole = `raah_authlogin_f05_${process.pid}`;
 const loginPw = `pw${process.pid}${Date.now()}`;
 const urlFor = (db: string, user?: string, pw?: string) => {
   const u = new URL(admin);
@@ -135,7 +137,9 @@ beforeAll(async () => {
   await su.connect();
   await su.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
   // CI has no agents template: fall back to a plain database (the migrations create the extensions).
-  await su.query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`).catch(() => su.query(`CREATE DATABASE ${dbName}`));
+  await su
+    .query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`)
+    .catch(() => su.query(`CREATE DATABASE ${dbName}`));
   await su.end();
   // The template only holds the extensions (no app objects): apply the real migrations like the tenancy test.
   const m = spawnSync('pnpm', ['--filter', '@raah/db', 'migrate', 'up'], {
@@ -148,6 +152,8 @@ beforeAll(async () => {
   await su.connect();
   await su.query(`DROP ROLE IF EXISTS ${loginRole}`);
   await su.query(`CREATE ROLE ${loginRole} LOGIN PASSWORD '${loginPw}' IN ROLE raah_app`);
+  await su.query(`DROP ROLE IF EXISTS ${authRole}`);
+  await su.query(`CREATE ROLE ${authRole} LOGIN PASSWORD '${loginPw}' IN ROLE raah_auth`);
   await su.query(
     `INSERT INTO companies (id, code, name, timezone) VALUES
        ($1,'co-a','Company A','Asia/Kolkata'), ($2,'co-b','Company B','Asia/Kolkata'), ($3,'co-c','Company C','Asia/Kolkata')`,
@@ -159,6 +165,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const created = createApi({
     databaseUrl: urlFor(dbName, loginRole, loginPw),
+    authDatabaseUrl: urlFor(dbName, authRole, loginPw),
     secret: 'test-secret-test-secret-test-secret-0123',
     baseUrl: base,
     sendEmailOtp: async (m) => void otps.push(m),
@@ -192,6 +199,7 @@ afterAll(async () => {
   await c.connect();
   await c.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
   await c.query(`DROP ROLE IF EXISTS ${loginRole}`);
+  await c.query(`DROP ROLE IF EXISTS ${authRole}`);
   await c.end();
 });
 
