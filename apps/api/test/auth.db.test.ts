@@ -28,6 +28,8 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { hashPassword } from 'better-auth/crypto';
+import { randomUUID } from 'node:crypto';
 import { createApi } from '../src/api';
 
 const admin = process.env.TEST_DATABASE_ADMIN_URL;
@@ -114,6 +116,20 @@ async function login(email: string): Promise<string> {
   return r.cookie;
 }
 
+async function createUser(email: string): Promise<string> {
+  const uid = randomUUID();
+  await su.query(`INSERT INTO auth."user" (id, name, email, "emailVerified") VALUES ($1,$2,$3,true)`, [
+    uid,
+    email.split('@')[0],
+    email,
+  ]);
+  await su.query(
+    `INSERT INTO auth.account (id, "accountId", "providerId", "userId", password) VALUES ($1,$2,'credential',$2,$3)`,
+    [randomUUID(), uid, await hashPassword(PASSWORD)],
+  );
+  return uid;
+}
+
 beforeAll(async () => {
   su = new pg.Client({ connectionString: admin });
   await su.connect();
@@ -149,18 +165,10 @@ beforeAll(async () => {
   close = created.close;
   server.on('request', created.handler);
 
-  // Users are created through the real sign-up endpoint; memberships are seeded as superuser.
+  // Public sign-up is closed, so users are created by a privileged path: direct inserts as superuser (like an
+  // invite would). They are verified, like invited members.
   for (const [email, ms] of Object.entries(USERS)) {
-    const r = await api('/api/auth/sign-up/email', {
-      method: 'POST',
-      body: JSON.stringify({ email, password: PASSWORD, name: email.split('@')[0] }),
-    });
-    expect(r.res.status, `sign-up ${email}`).toBe(200);
-    // Verified, like an invited member: Better Auth deliberately deletes the password account of an
-    // *unverified* user who then proves the email with an OTP (anti pre-hijack), which would break the
-    // password logins that follow the OTP tests.
-    await su.query(`UPDATE auth."user" SET "emailVerified" = true WHERE email = $1`, [email]);
-    const uid = (await su.query(`SELECT id FROM auth."user" WHERE email=$1`, [email])).rows[0].id;
+    const uid = await createUser(email);
     for (const [company, role] of ms) {
       await su.query(`INSERT INTO memberships (company_id, user_id, role, active) VALUES ($1,$2,$3,$4)`, [
         company,
@@ -219,6 +227,19 @@ describe('login (email + password)', () => {
     const out = await api('/api/auth/sign-out', { method: 'POST', cookie, body: '{}' });
     expect(out.res.status).toBe(200);
     expect((await api('/api/v1/me', { cookie })).res.status).toBe(401);
+  });
+});
+
+describe('public sign-up is closed', () => {
+  it('rejects /sign-up/email for new and existing emails alike, creating no user and leaking nothing', async () => {
+    const body = (email: string) => JSON.stringify({ email, password: PASSWORD, name: 'x' });
+    const fresh = await api('/api/auth/sign-up/email', { method: 'POST', body: body('nobody@new.test') });
+    const existing = await api('/api/auth/sign-up/email', { method: 'POST', body: body('owner.a@a.test') });
+    expect(fresh.res.status).toBeGreaterThanOrEqual(400);
+    expect(existing.res.status).toBe(fresh.res.status);
+    expect(existing.json).toEqual(fresh.json);
+    expect(cookieOf(fresh.res)).toBe('');
+    expect((await su.query(`SELECT 1 FROM auth."user" WHERE email='nobody@new.test'`)).rowCount).toBe(0);
   });
 });
 
@@ -416,12 +437,7 @@ describe('X-Company-Id is checked against memberships', () => {
 
   it('a tenant route with no header and no resolvable default for a multi-company user is 403', async () => {
     // fresh sign-in of a user whose last-used company was never stored: use a user created for this case
-    const r = await api('/api/auth/sign-up/email', {
-      method: 'POST',
-      body: JSON.stringify({ email: 'fresh@ab.test', password: PASSWORD, name: 'fresh' }),
-    });
-    expect(r.res.status).toBe(200);
-    const uid = (await su.query(`SELECT id FROM auth."user" WHERE email='fresh@ab.test'`)).rows[0].id;
+    const uid = await createUser('fresh@ab.test');
     await su.query(
       `INSERT INTO memberships (company_id, user_id, role) VALUES ($1,$3,'admin'), ($2,$3,'admin')`,
       [COMPANY_A, COMPANY_B, uid],

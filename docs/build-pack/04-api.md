@@ -13,9 +13,10 @@ Base path `/api/v1`. JSON only. All ids are uuids; responses also include the re
 
 ### Web login and company selection (F-05)
 
-- Better Auth is mounted at `/api/auth/*` (`sign-up/email`, `sign-in/email`, `email-otp/send-verification-otp`,
+- Better Auth is mounted at `/api/auth/*` (`sign-in/email`, `email-otp/send-verification-otp`,
   `sign-in/email-otp`, `sign-out`). OTP sign-in only works for existing users; an OTP for an unverified
-  password user deletes that password (Better Auth anti pre-hijack), so members are verified when invited.
+  password user deletes that password (Better Auth anti pre-hijack), so members are verified when invited. Public `sign-up/email` is disabled (`disableSignUp`): users are created only
+  by a privileged path (invites/support), so nobody can pre-register an invited email or probe which emails exist.
 - `GET /me` -> `{ user, memberships:[{company_id, company_name, role}], active_company_id }` (active memberships only).
   `active_company_id` = `X-Company-Id`, else last used, else the only membership, else `null` (show the company picker).
 - `POST /session/company { company_id }` -> `{ active_company_id }`; remembers the choice as "last used"

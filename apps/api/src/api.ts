@@ -87,7 +87,9 @@ export function createApi(opts: ApiOptions): {
     secret: opts.secret,
     baseURL: opts.baseUrl,
     trustedOrigins: [opts.baseUrl],
-    emailAndPassword: { enabled: true },
+    // Decision (F-05 review): public sign-up is closed. Users are created by a privileged path (invites,
+    // support tooling), never by an anonymous request: avoids pre-hijack of invited emails and account enumeration.
+    emailAndPassword: { enabled: true, disableSignUp: true },
     advanced: { defaultCookieAttributes: { httpOnly: true, sameSite: 'lax' } },
     plugins: [
       emailOTP({
