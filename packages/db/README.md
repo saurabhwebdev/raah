@@ -40,3 +40,30 @@ scripts.
 4. Destructive changes on real data (drop column/table, type narrowing) need a `decision-needed` issue
    first (`docs/agents/ESCALATION.md`).
 5. `pnpm test:db` must pass, including the parity check with `02-schema.sql`.
+
+## Tenancy middleware (F-04)
+
+Application code gets database access only through `src/tenancy.ts`:
+
+- `createTenantPool(url, opts?)` returns a narrow handle `{ withTenant(companyId, fn), end() }`; there is no raw
+  `query()` / `connect()`. Connections run as `raah_app` (`-c role=raah_app`). A URL or config that sets `options`
+  is rejected (pg would let it silently replace the role).
+- **The URL's user must be a LOGIN role that is only a member of `raah_app`** (no superuser, no BYPASSRLS, owns
+  no tables), e.g. `CREATE ROLE raah_login LOGIN PASSWORD '...' IN ROLE raah_app;` per environment. Never use the
+  migration owner: it could `SET ROLE NONE` out of RLS. `withTenant` checks this on every transaction and refuses
+  (destroying the connection) before running `fn` if the login could bypass RLS.
+- `withTenant(companyId, fn)`: `BEGIN; set_config('app.company_id', $1, true); fn(client); COMMIT`
+  (`ROLLBACK` on error). A missing or non-uuid `companyId` is rejected before touching the database. It fails if
+  `fn` changed the session role, or swallowed an error so that the COMMIT was really a ROLLBACK. `DISCARD ALL`
+  runs before the connection returns to the pool. The `client` given to `fn` stops working once the transaction ends.
+
+Limits (RLS on a GUC cannot close these; do not treat the post-checks as a guarantee):
+
+- `fn` must never call `set_config('app.company_id', ...)`, `SET ROLE`, or transaction-control statements
+  (`COMMIT`/`ROLLBACK`/`BEGIN`). SQL injection inside `fn` could switch tenant mid-transaction; the pre-COMMIT check
+  only compares the final value. If `fn` commits itself, its work is already committed when `withTenant` throws.
+- The API's `DATABASE_URL` must be the `raah_login`-style role, never the migration owner. Do not create other
+  `pg` pools in app code.
+- `auth.*` is currently readable/writable by every tenant transaction (tracked in #49, blocks F-05).
+
+With no tenant set, tenant tables return 0 rows and writes fail on RLS.
