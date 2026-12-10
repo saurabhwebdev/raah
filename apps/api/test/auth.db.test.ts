@@ -134,7 +134,8 @@ beforeAll(async () => {
   su = new pg.Client({ connectionString: admin });
   await su.connect();
   await su.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-  await su.query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`);
+  // CI has no agents template: fall back to a plain database (the migrations create the extensions).
+  await su.query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`).catch(() => su.query(`CREATE DATABASE ${dbName}`));
   await su.end();
   // The template only holds the extensions (no app objects): apply the real migrations like the tenancy test.
   const m = spawnSync('pnpm', ['--filter', '@raah/db', 'migrate', 'up'], {
