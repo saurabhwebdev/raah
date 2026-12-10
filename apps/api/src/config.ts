@@ -27,7 +27,15 @@ interface Kind {
   fields: Record<string, Field>;
 }
 
-const STATUS_ENTITIES = ['order', 'order_line', 'trip', 'stop', 'payment', 'cash_handover', 'plan_run'] as const;
+const STATUS_ENTITIES = [
+  'order',
+  'order_line',
+  'trip',
+  'stop',
+  'payment',
+  'cash_handover',
+  'plan_run',
+] as const;
 const common = {
   translations: { type: 'json' },
   sort: { type: 'int' },
@@ -107,7 +115,8 @@ class HttpError extends Error {
 
 function checkValue(f: Field, v: unknown): string | null {
   const t = f.type;
-  if (typeof t === 'object') return typeof v === 'string' && t.enum.includes(v) ? null : `must be one of ${t.enum.join(', ')}`;
+  if (typeof t === 'object')
+    return typeof v === 'string' && t.enum.includes(v) ? null : `must be one of ${t.enum.join(', ')}`;
   switch (t) {
     case 'text':
       return typeof v === 'string' && v.trim() !== '' ? null : 'must be a non-empty string';
@@ -130,7 +139,9 @@ function validate(kind: Kind, body: unknown, mode: 'create' | 'patch'): Record<s
   const fields: Record<string, string> = {};
   const out: Record<string, unknown> = {};
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    throw new HttpError(422, 'validation_failed', 'Body must be a JSON object', { fields: { body: 'must be an object' } });
+    throw new HttpError(422, 'validation_failed', 'Body must be a JSON object', {
+      fields: { body: 'must be an object' },
+    });
   }
   const b = body as Record<string, unknown>;
   for (const k of Object.keys(b)) {
@@ -174,13 +185,62 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-const keyCols = (kind: Kind) => Object.entries(kind.fields).filter(([, f]) => f.key).map(([k]) => k);
+// Build pack 03: a company may add statuses/transitions but may not remove a terminal status.
+async function checkStatusIntegrity(
+  c: TenantClient,
+  entity: unknown,
+  code: unknown,
+  isTerminal: unknown,
+  active: unknown,
+): Promise<void> {
+  const d = await c.query(
+    `SELECT 1 FROM status_definitions WHERE company_id IS NULL AND entity = $1 AND code = $2 AND is_terminal`,
+    [entity, code],
+  );
+  if (d.rows.length && (isTerminal !== true || active === false)) {
+    throw new HttpError(422, 'validation_failed', 'Validation failed', {
+      fields: { is_terminal: 'a default terminal status must stay terminal and active' },
+    });
+  }
+}
+
+// Both codes must be effective statuses for the entity, and from_code must not be terminal.
+async function checkTransitionIntegrity(c: TenantClient, entity: unknown, from: unknown, to: unknown) {
+  const r = await c.query(
+    `SELECT d.code, d.is_terminal FROM status_definitions d
+      WHERE d.entity = $1
+        AND (d.company_id = app.company_id()
+             OR (d.company_id IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM status_definitions o
+                    WHERE o.company_id = app.company_id() AND o.entity = d.entity AND o.code = d.code)))`,
+    [entity],
+  );
+  const byCode = new Map<string, boolean>(
+    r.rows.map((x: { code: string; is_terminal: boolean }) => [x.code, x.is_terminal]),
+  );
+  const fields: Record<string, string> = {};
+  if (!byCode.has(from as string)) fields.from_code = 'is not a status of this entity';
+  else if (byCode.get(from as string))
+    fields.from_code = 'a terminal status cannot have outgoing transitions';
+  if (!byCode.has(to as string)) fields.to_code = 'is not a status of this entity';
+  if (Object.keys(fields).length) {
+    throw new HttpError(422, 'validation_failed', 'Validation failed', { fields });
+  }
+}
+
+const keyCols = (kind: Kind) =>
+  Object.entries(kind.fields)
+    .filter(([, f]) => f.key)
+    .map(([k]) => k);
 
 async function list(c: TenantClient, kind: Kind, entity: string | null) {
   const keys = keyCols(kind);
   const same = keys.map((k) => `o.${k} = d.${k}`).join(' AND ');
   const filter = kind.fields.entity ? 'AND ($1::text IS NULL OR d.entity = $1)' : 'AND $1::text IS NULL';
-  const orderBy = kind.order.split(', ').map((x) => `d.${x}`).join(', ');
+  const orderBy = kind.order
+    .split(', ')
+    .map((x) => `d.${x}`)
+    .join(', ');
   const r = await c.query(
     `SELECT d.* FROM ${kind.table} d
       WHERE (d.company_id = app.company_id()
@@ -198,7 +258,14 @@ function present(row: Record<string, unknown>) {
   return { ...rest, source: company_id === null || company_id === undefined ? 'default' : 'company' };
 }
 
-async function recordEvent(c: TenantClient, who: AuthUser, kind: Kind, id: string, verb: string, data: unknown) {
+async function recordEvent(
+  c: TenantClient,
+  who: AuthUser,
+  kind: Kind,
+  id: string,
+  verb: string,
+  data: unknown,
+) {
   await c.query(
     `INSERT INTO events (company_id, actor_type, actor_id, entity_type, entity_id, event_type, data)
      VALUES (app.company_id(), 'user', $1, $2, $3, $4, $5)`,
@@ -242,6 +309,8 @@ export async function handleConfig(
       const v = validate(kind, body, 'create');
       const cols = Object.keys(v);
       const row = await deps.pool.withTenant(who.companyId, async (c) => {
+        if (m[1] === 'statuses') await checkStatusIntegrity(c, v.entity, v.code, v.is_terminal, v.active);
+        if (m[1] === 'transitions') await checkTransitionIntegrity(c, v.entity, v.from_code, v.to_code);
         const ins = await c.query(
           `INSERT INTO ${kind.table} (company_id, ${cols.join(', ')})
            VALUES (app.company_id(), ${cols.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING *`,
@@ -262,9 +331,21 @@ export async function handleConfig(
     const v = validate(kind, body, 'patch');
     const cols = Object.keys(v);
     if (cols.length === 0) {
-      throw new HttpError(422, 'validation_failed', 'Nothing to update', { fields: { body: 'no updatable fields' } });
+      throw new HttpError(422, 'validation_failed', 'Nothing to update', {
+        fields: { body: 'no updatable fields' },
+      });
     }
     const row = await deps.pool.withTenant(who.companyId, async (c) => {
+      if (m[1] === 'statuses') {
+        const cur = await c.query(
+          `SELECT entity, code, is_terminal, active FROM status_definitions
+            WHERE id = $1 AND company_id = app.company_id()`,
+          [id],
+        );
+        const o = cur.rows[0];
+        if (!o) return null;
+        await checkStatusIntegrity(c, o.entity, o.code, v.is_terminal ?? o.is_terminal, v.active ?? o.active);
+      }
       const upd = await c.query(
         `UPDATE ${kind.table} SET ${cols.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now()
           WHERE id = $1 AND company_id = app.company_id() RETURNING *`,
@@ -279,9 +360,13 @@ export async function handleConfig(
     send(res, 200, { data: present(row) });
   } catch (err) {
     if (err instanceof HttpError) {
-      send(res, err.status, { error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+      send(res, err.status, {
+        error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) },
+      });
     } else if ((err as { code?: string }).code === '23505') {
-      send(res, 409, { error: { code: 'conflict', message: 'This company already has an override with that key' } });
+      send(res, 409, {
+        error: { code: 'conflict', message: 'This company already has an override with that key' },
+      });
     } else {
       console.error(err);
       send(res, 500, { error: { code: 'internal', message: 'Internal error' } });

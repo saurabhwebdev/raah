@@ -416,7 +416,9 @@ describe('state-machine integrity (build pack 03)', () => {
       expect(r.status).toBe(422);
       expect(r.body.error.details.fields).toHaveProperty('is_terminal');
     }
-    expect((await call(adminA, 'PATCH', `/config/statuses/${id}`, { label_en: 'Cancelled' })).status).toBe(200);
+    expect((await call(adminA, 'PATCH', `/config/statuses/${id}`, { label_en: 'Cancelled' })).status).toBe(
+      200,
+    );
   });
 
   it('rejects transitions whose codes are not effective statuses, or that leave a terminal status', async () => {
