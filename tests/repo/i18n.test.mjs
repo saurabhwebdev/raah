@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { p } from './_helpers.mjs';
-import { scanSource } from './i18n-scan.mjs';
+import { scanSource, collectKeys } from './i18n-scan.mjs';
 
 const src = p('apps', 'web', 'src');
 const walk = (d) =>
@@ -38,13 +38,9 @@ test('every t("key") used in code exists in en.json', () => {
   const en = JSON.parse(readFileSync(enPath, 'utf8'));
   const missing = [];
   for (const f of code) {
-    const s = readFileSync(f, 'utf8');
-    for (const m of s.matchAll(/\bt\(\s*['"]([\w.-]+)['"]/g)) {
-      if (!(m[1] in en)) missing.push(`${f}: ${m[1]}`);
-    }
-    for (const m of s.matchAll(/labelKey:\s*['"]([\w.-]+)['"]/g)) {
-      if (!(m[1] in en)) missing.push(`${f}: ${m[1]}`);
-    }
+    const { keys, dynamic } = collectKeys(readFileSync(f, 'utf8'), f);
+    missing.push(...dynamic);
+    for (const k of keys) if (!(k in en)) missing.push(`${f}: ${k}`);
   }
   assert.deepEqual(missing, [], `missing i18n keys:\n${missing.join('\n')}`);
 });
@@ -59,9 +55,7 @@ test('en.json keys are well-formed, placeholders well-formed, and every key is u
   }
   const used = new Set();
   for (const f of code) {
-    const s = readFileSync(f, 'utf8');
-    for (const m of s.matchAll(/\bt\(\s*['"]([\w.-]+)['"]/g)) used.add(m[1]);
-    for (const m of s.matchAll(/labelKey:\s*['"]([\w.-]+)['"]/g)) used.add(m[1]);
+    for (const k of collectKeys(readFileSync(f, 'utf8'), f).keys) used.add(k);
   }
   const unused = Object.keys(en).filter((k) => !used.has(k));
   assert.deepEqual(unused, [], `unused i18n keys:\n${unused.join('\n')}`);

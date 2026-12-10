@@ -7,6 +7,7 @@ export function ErrorState({
   onRetry,
 }: {
   title?: string;
+  /** Translated, user-safe message. Never pass raw server error text or stack traces; use requestId. */
   body?: string;
   requestId?: string;
   onRetry?: () => void;
