@@ -376,3 +376,113 @@ describe('PATCH an override', () => {
     expect(still.rows[0].label_en).toBe('Cash');
   });
 });
+
+describe('state-machine integrity (build pack 03)', () => {
+  const evCount = async () =>
+    Number((await su.query(`SELECT count(*) FROM events WHERE company_id = $1`, [A])).rows[0].count);
+
+  it('rejects a company status that would remove a global terminal status', async () => {
+    for (const body of [
+      { entity: 'stop', code: 'delivered', label_en: 'x', is_terminal: false, active: false },
+      { entity: 'stop', code: 'delivered', label_en: 'x' }, // is_terminal defaults to false
+      { entity: 'stop', code: 'delivered', label_en: 'x', is_terminal: true, active: false },
+    ]) {
+      const r = await call(adminA, 'POST', '/config/statuses', body);
+      expect(r.status).toBe(422);
+      expect(r.body.error.code).toBe('validation_failed');
+      expect(r.body.error.details.fields).toHaveProperty('is_terminal');
+    }
+    // keeping it terminal and active (e.g. a relabel) is fine
+    const ok1 = await call(adminA, 'POST', '/config/statuses', {
+      entity: 'stop',
+      code: 'delivered',
+      label_en: 'Dropped off',
+      is_terminal: true,
+    });
+    expect(ok1.status).toBe(201);
+  });
+
+  it('rejects a PATCH that un-terminates or deactivates an override of a terminal default', async () => {
+    const created = await call(adminA, 'POST', '/config/statuses', {
+      entity: 'order',
+      code: 'cancelled',
+      label_en: 'Cancelled by us',
+      is_terminal: true,
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.data.id as string;
+    for (const patch of [{ is_terminal: false }, { active: false }]) {
+      const r = await call(adminA, 'PATCH', `/config/statuses/${id}`, patch);
+      expect(r.status).toBe(422);
+      expect(r.body.error.details.fields).toHaveProperty('is_terminal');
+    }
+    expect((await call(adminA, 'PATCH', `/config/statuses/${id}`, { label_en: 'Cancelled' })).status).toBe(200);
+  });
+
+  it('rejects transitions whose codes are not effective statuses, or that leave a terminal status', async () => {
+    const before = await evCount();
+    const reopen = await call(adminA, 'POST', '/config/transitions', {
+      entity: 'stop',
+      from_code: 'delivered',
+      to_code: 'planned',
+      roles: ['admin'],
+    });
+    expect(reopen.status).toBe(422);
+    expect(reopen.body.error.details.fields).toHaveProperty('from_code');
+    const undefinedTo = await call(adminA, 'POST', '/config/transitions', {
+      entity: 'stop',
+      from_code: 'planned',
+      to_code: 'no_such_status',
+      roles: ['admin'],
+    });
+    expect(undefinedTo.status).toBe(422);
+    expect(undefinedTo.body.error.details.fields).toHaveProperty('to_code');
+    const undefinedFrom = await call(adminA, 'POST', '/config/transitions', {
+      entity: 'stop',
+      from_code: 'nope',
+      to_code: 'planned',
+      roles: ['admin'],
+    });
+    expect(undefinedFrom.status).toBe(422);
+    expect(undefinedFrom.body.error.details.fields).toHaveProperty('from_code');
+    expect(await evCount()).toBe(before);
+  });
+
+  it("accepts transitions through the company's own new statuses", async () => {
+    expect(
+      (
+        await call(adminA, 'POST', '/config/statuses', {
+          entity: 'stop',
+          code: 'on_hold',
+          label_en: 'On hold',
+        })
+      ).status,
+    ).toBe(201);
+    const r = await call(adminA, 'POST', '/config/transitions', {
+      entity: 'stop',
+      from_code: 'planned',
+      to_code: 'on_hold',
+      roles: ['dispatcher'],
+    });
+    expect(r.status).toBe(201);
+    // company B has no on_hold status
+    const b = await call(adminB, 'POST', '/config/transitions', {
+      entity: 'stop',
+      from_code: 'planned',
+      to_code: 'on_hold',
+      roles: ['dispatcher'],
+    });
+    expect(b.status).toBe(422);
+  });
+
+  it('PATCH writes exactly one events row', async () => {
+    const created = await call(adminA, 'POST', '/config/payment-types', { code: 'evt_patch', label_en: 'A' });
+    const before = await evCount();
+    const p = await call(adminA, 'PATCH', `/config/payment-types/${created.body.data.id}`, { label_en: 'B' });
+    expect(p.status).toBe(200);
+    expect(await evCount()).toBe(before + 1);
+    const bad = await call(adminA, 'PATCH', `/config/payment-types/${created.body.data.id}`, { sort: 'x' });
+    expect(bad.status).toBe(422);
+    expect(await evCount()).toBe(before + 1);
+  });
+});
