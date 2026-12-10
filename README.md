@@ -25,6 +25,8 @@ build pack the team codes from, the routing proof of concept, and the local rout
 | Service | Image | Host port |
 |---|---|---|
 | PostGIS | `postgis/postgis:16-3.4` | `127.0.0.1:5434` |
+| MinIO (S3) | `minio/minio` | `127.0.0.1:9000` (console `9001`) |
+| Mailpit (mail catcher) | `axllent/mailpit` | SMTP `127.0.0.1:1025`, web UI `127.0.0.1:8026` |
 | OSRM | `ghcr.io/project-osrm/osrm-backend:v5.27.1` (car profile, MLD) | `127.0.0.1:5001` |
 | VROOM | `ghcr.io/vroom-project/vroom-docker:v1.14.0` | `127.0.0.1:3001` |
 
@@ -48,6 +50,20 @@ docker compose -p raah up -d     # start
 docker compose -p raah ps        # status
 docker compose -p raah down      # stop (keeps the database volume; never add -v unless you mean it)
 ```
+
+## Dev environment
+
+```bash
+pnpm install
+pnpm dev     # docker compose -p raah up -d, waits for PostGIS, then starts the API on 127.0.0.1:3000 (PORT to change)
+pnpm seed    # idempotent demo data (company "demo"); apply docs/build-pack/02-schema.sql first
+curl http://127.0.0.1:3000/health   # {"status":"ok","checks":{"db":..,"osrm":..,"vroom":..,"storage":..}}
+```
+
+`/health` returns 200 when PostGIS, OSRM, VROOM and MinIO storage all respond, otherwise 503 (no error details
+are exposed). The smoke test `apps/api/test/health.smoke.test.ts` calls it against a running stack
+(`pnpm --filter @raah/api test:smoke`; `API_URL` overrides the base URL). Create the MinIO bucket named in `S3_BUCKET` from the console on first use.
+Outgoing dev mail (SMTP `127.0.0.1:1025`) is caught by Mailpit; read it at http://127.0.0.1:8026.
 
 Quick checks:
 
