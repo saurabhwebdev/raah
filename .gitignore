@@ -20,3 +20,9 @@ poc/routing/results/map.html
 .DS_Store
 .idea/
 .vscode/
+
+# Agent runner (secrets, logs, state)
+ops/agents/agents.env
+ops/agents/logs/
+ops/agents/state.json
+ops/agents/STOP
