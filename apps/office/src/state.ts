@@ -38,7 +38,7 @@ export interface OfficeState {
   demo: boolean;
   agents: Record<string, AgentState>;
   github: GithubState;
-  spend: { today: number | null; budget: number | null; currency: string };
+  spend: { today: number | null; budget: number | null; currency: string; day?: string };
 }
 
 const IDLE_MS = 5 * 60 * 1000;
@@ -55,7 +55,7 @@ export function createState(demo = false): OfficeState {
   for (const a of AGENTS) {
     agents[a.role] = { role: a.role, label: a.label, room: a.room, status: "idle", activity: "", actions: [], files: [] };
   }
-  return { demo, agents, github: emptyGithub(), spend: { today: null, budget: null, currency: "INR" } };
+  return { demo, agents, github: emptyGithub(), spend: { today: null, budget: null, currency: "USD" } };
 }
 
 function statusFor(ev: OfficeEvent, role: string): Status {
@@ -94,6 +94,12 @@ export function applyEvent(state: OfficeState, ev: OfficeEvent, nowMs = Date.par
   }
   const t = ev.data.tests as { passed: number; failed: number } | undefined;
   if (t) a.tests = { ...t, ts: ev.ts };
+  // Spend: list-price cost reported by headless Claude runs (the Max plan is not billed per token; shown for scale).
+  if (typeof ev.data.cost_usd === "number") {
+    const day = ev.ts.slice(0, 10);
+    if (state.spend.day !== day) { state.spend.day = day; state.spend.today = 0; }
+    state.spend.today = Math.round(((state.spend.today ?? 0) + ev.data.cost_usd) * 100) / 100;
+  }
   const visit = visitFor(ev, a.room);
   if (visit) { a.visiting = visit; a.visitUntil = nowMs + VISIT_MS; }
   return state;

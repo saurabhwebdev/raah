@@ -30,14 +30,15 @@ let t0 = performance.now();
 // ---------------------------------------------------------------- layout
 function deskSlots(roomId, n) {
   const r = ROOM_STYLE[roomId];
-  const top = r.y + 150, cols = roomId === "engineering" ? 4 : roomId === "qa" ? 3 : roomId === "review" ? 2 : 3;
+  const top = r.y + (roomId === "product" || roomId === "engineering" ? 205 : 150);
+  const cols = roomId === "engineering" ? 4 : roomId === "qa" ? 3 : roomId === "review" ? 2 : 3;
   const slots = [];
   for (let i = 0; i < n; i++) {
     const c = i % cols, row = Math.floor(i / cols);
     let x;
     if (roomId === "review") x = c === 0 ? r.x + 70 : r.x + r.w - 70;        // either side of the table
     else x = r.x + (r.w / cols) * (c + 0.5);
-    const y = roomId === "qa" ? top + 40 : roomId === "server" ? r.y + 230 : top + row * 110;
+    const y = roomId === "qa" ? top + 40 : roomId === "server" ? r.y + 230 : top + row * (roomId === "product" || roomId === "engineering" ? 100 : 110);
     slots.push({ x: Math.round(x), y: Math.round(roomId === "review" ? r.y + 150 + row * 110 : y) });
   }
   return slots;
@@ -225,10 +226,10 @@ function updateBar() {
   setChip("chip-ci", ciLabel, ci.conclusion === "success" ? "ok" : ci.conclusion === "failure" ? "bad" : "run", ci.url);
   const lastTests = Object.values(s.agents).filter((a) => a.tests).sort((a, b) => (a.tests.ts < b.tests.ts ? 1 : -1))[0];
   if (lastTests) setChip("chip-tests", `Tests ${lastTests.tests.passed}✓ ${lastTests.tests.failed}✗`, lastTests.tests.failed ? "bad" : "ok");
-  else { const done = ci.jobs.filter((j) => j.conclusion === "success").length; setChip("chip-tests", `Checks ${done}/${ci.jobs.length}`, ci.jobs.some((j) => j.conclusion === "failure") ? "bad" : "ok"); }
+  else { const done = ci.jobs.filter((j) => j.conclusion === "success" || j.conclusion === "skipped").length; setChip("chip-tests", `Checks ${done}/${ci.jobs.length}`, ci.jobs.some((j) => j.conclusion === "failure") ? "bad" : "ok"); }
   setChip("chip-prs", `PRs ${gh.prs.length} · Issues ${gh.issues.open}`, "", gh.repo ? `https://github.com/${gh.repo}/pulls` : undefined);
   const sp = s.spend;
-  setChip("chip-spend", sp.today == null ? (sp.budget ? `Spend n/a / ₹${sp.budget}` : "Spend: not tracked") : `₹${sp.today} / ₹${sp.budget ?? "∞"}`, "");
+  setChip("chip-spend", sp.today == null ? "Usage today: -" : `Usage today ~$${sp.today.toFixed(2)} list · Max plan`, "");
   decisions = gh.decisions;
 }
 setInterval(() => { document.getElementById("chip-clock").textContent = new Date().toLocaleTimeString("en-IN", { hour12: false }); }, 1000);

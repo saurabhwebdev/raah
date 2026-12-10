@@ -83,6 +83,15 @@ export function fromHook(payload: Record<string, unknown>, headers: { role?: str
   if (kind === "SubagentStart") summary = "Joined the task";
   if (kind === "UserPromptSubmit") summary = "Got new instructions";
   if (kind === "Notification") { summary = clip(payload.message, 120) ?? "Waiting for input"; data.waiting = true; }
+  // Events from the agent runner (ops/agents/runner.py): explicit summary and a small, whitelisted data object.
+  if (typeof payload.raah_summary === "string") summary = payload.raah_summary;
+  const rd = payload.raah_data;
+  if (rd && typeof rd === "object") {
+    const r = rd as Record<string, unknown>;
+    if (typeof r.cost_usd === "number") data.cost_usd = r.cost_usd;
+    if (r.waiting === true) data.waiting = true;
+    if (typeof r.handoffTo === "string" && ["product", "engineering", "qa", "review", "server", "desk"].includes(r.handoffTo)) data.handoffTo = r.handoffTo;
+  }
   return {
     ts: now.toISOString(), role, session: clip(payload.session_id, 80), kind, tool, file,
     ticket: ticketFromBranch(branch), branch, summary: clip(summary, 160) ?? kind, demo: false, data,

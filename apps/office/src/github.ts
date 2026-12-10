@@ -66,7 +66,8 @@ export async function fetchGithub(repo: string, token: string | undefined, f: ty
     st.decisions = issues.filter((i) => i.labels.some((l) => l.name === "decision-needed")).map(parseDecision);
     const work = issues.filter((i) => i.labels.some((l) => /^week-\d/.test(l.name)));
     st.issues.inReview = work.filter((i) => reviewing.has(i.number)).map(info);
-    st.issues.backlog = work.filter((i) => !reviewing.has(i.number)).map(info);
+    const byTicket = (a: IssueInfo, b: IssueInfo) => a.title.localeCompare(b.title, "en", { numeric: true });
+    st.issues.backlog = work.filter((i) => !reviewing.has(i.number)).map(info).sort(byTicket);
     st.issues.closedRecent = (closed as GhIssue[]).filter((i) => !i.pull_request).map(info);
     st.ok = true;
     st.fetchedAt = new Date().toISOString();

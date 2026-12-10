@@ -51,3 +51,14 @@ describe("state reducer", () => {
     expect(s.agents["intruder"]).toBeUndefined();
   });
 });
+
+describe("spend", () => {
+  it("adds up list-price cost per day", () => {
+    const s = createState();
+    applyEvent(s, ev({ data: { cost_usd: 1.5 } }));
+    applyEvent(s, ev({ data: { cost_usd: 2.25 } }));
+    expect(s.spend.today).toBe(3.75);
+    applyEvent(s, ev({ ts: "2026-12-11T00:01:00.000Z", data: { cost_usd: 1 } }));
+    expect(s.spend.today).toBe(1);
+  });
+});
