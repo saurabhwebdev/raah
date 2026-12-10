@@ -151,4 +151,33 @@ BEGIN
          'every public table has RLS enabled';
 END $$;
 
+-- ---------------------------------------------------------------- auth schema: raah_auth only (F-04b)
+DO $$
+BEGIN
+  ASSERT NOT has_schema_privilege('raah_app', 'auth', 'USAGE,CREATE'), 'raah_app has no access to schema auth';
+  ASSERT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'auth' AND c.relkind = 'r'
+             AND (has_table_privilege('raah_app', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                  OR has_any_column_privilege('raah_app', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES'))) = 0,
+         'raah_app has no privilege on any auth table';
+  ASSERT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'auth' AND c.relkind = 'r'
+             AND has_table_privilege('raah_auth', c.oid, 'SELECT,INSERT,UPDATE,DELETE')
+             AND NOT has_table_privilege('raah_auth', c.oid, 'TRUNCATE')) = 4,
+         'raah_auth has DML (no TRUNCATE) on the 4 auth tables';
+  ASSERT NOT has_table_privilege('raah_auth', 'public.outlets', 'SELECT'), 'raah_auth cannot read tenant tables';
+  ASSERT (SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname = 'raah_auth'), 'raah_auth is unprivileged';
+END $$;
+
+SET ROLE raah_app;
+DO $$
+BEGIN
+  BEGIN
+    PERFORM count(*) FROM auth.session;
+    RAISE EXCEPTION 'FAIL: raah_app read auth.session';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+END $$;
+RESET ROLE;
+
 SELECT 'schema tests passed' AS result;
