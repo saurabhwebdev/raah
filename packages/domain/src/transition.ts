@@ -62,12 +62,18 @@ const TABLES: Record<string, string> = {
  * `boss` is typed structurally so this package does not depend on pg-boss directly.
  */
 export function pgBossQueue(boss: {
-  send(name: string, data: object, options: { db: { executeSql(text: string, values?: unknown[]): Promise<{ rows: unknown[] }> } }): Promise<unknown>;
+  send(
+    name: string,
+    data: object,
+    options: { db: { executeSql(text: string, values?: unknown[]): Promise<{ rows: unknown[] }> } },
+  ): Promise<unknown>;
 }): JobQueue {
   return {
     send: (tx, name, data) =>
       boss.send(name, data, {
-        db: { executeSql: async (text, values) => ({ rows: (await tx.query(text, values as unknown[])).rows }) },
+        db: {
+          executeSql: async (text, values) => ({ rows: (await tx.query(text, values as unknown[])).rows }),
+        },
       }),
   };
 }

@@ -100,10 +100,10 @@ beforeAll(async () => {
        VALUES ($1, 'D-1', 'hadapsar', 'Hadapsar', ST_GeogFromText('POINT(73.9259 18.5089)'))`,
       [id],
     );
-    await su.query(`INSERT INTO outlets (company_id, number, name) VALUES ($1, 'O-1', 'Kirana ' || $2::text)`, [
-      id,
-      code,
-    ]);
+    await su.query(
+      `INSERT INTO outlets (company_id, number, name) VALUES ($1, 'O-1', 'Kirana ' || $2::text)`,
+      [id, code],
+    );
   }
   await su.query(`CREATE TABLE f07_jobs (id serial PRIMARY KEY, name text, data jsonb)`);
   await su.query(`GRANT ALL ON f07_jobs, f07_jobs_id_seq TO raah_app`);
@@ -145,6 +145,18 @@ describe('transition: happy path', () => {
     expect(res).toMatchObject({ from: 'new', to: 'ready', eventId: ev[0].id });
   });
 
+  it('stores the idempotency key on the event', async () => {
+    const id = await newOrder(A, 'ORD-T1K');
+    await pool.withTenant(A, (tx) =>
+      transition(
+        tx,
+        { entity: 'order', id, to: 'ready', actor: dispatcher, idempotencyKey: 'key-f07-1' },
+        { queue },
+      ),
+    );
+    expect((await events(id))[0].idempotency_key).toBe('key-f07-1');
+  });
+
   it('uses the phone time when occurredAt is given', async () => {
     const id = await newOrder(A, 'ORD-T2');
     const at = new Date('2026-12-10T04:30:00Z');
@@ -161,7 +173,11 @@ describe('transition: happy path', () => {
     for (const to of ['ready', 'planned', 'loaded']) {
       await pool.withTenant(A, (tx) => transition(tx, { entity: 'order', id, to, actor: system }, { queue }));
     }
-    expect((await events(id)).map((e) => e.event_type)).toEqual(['order.ready', 'order.planned', 'order.loaded']);
+    expect((await events(id)).map((e) => e.event_type)).toEqual([
+      'order.ready',
+      'order.planned',
+      'order.loaded',
+    ]);
     expect(await statusOf(id)).toBe('loaded');
   });
 });
@@ -171,7 +187,11 @@ describe('transition: invalid transitions -> 409 invalid_transition', () => {
     const id = await newOrder(A, 'ORD-T4'); // new -> delivered is not allowed
     const err = await pool
       .withTenant(A, (tx) =>
-        transition(tx, { entity: 'order', id, to: 'delivered', actor: system, sideEffects: [{ name: 'x' }] }, { queue }),
+        transition(
+          tx,
+          { entity: 'order', id, to: 'delivered', actor: system, sideEffects: [{ name: 'x' }] },
+          { queue },
+        ),
       )
       .catch((e) => e);
     expect(err).toBeInstanceOf(TransitionError);
@@ -193,7 +213,9 @@ describe('transition: invalid transitions -> 409 invalid_transition', () => {
   it("rejects an actor whose role is not in the transition's roles", async () => {
     const id = await newOrder(A, 'ORD-T6', 'ready'); // ready -> planned is {system} only
     const err = await pool
-      .withTenant(A, (tx) => transition(tx, { entity: 'order', id, to: 'planned', actor: dispatcher }, { queue }))
+      .withTenant(A, (tx) =>
+        transition(tx, { entity: 'order', id, to: 'planned', actor: dispatcher }, { queue }),
+      )
       .catch((e) => e);
     expect(err).toMatchObject({ code: 'invalid_transition', status: 409 });
     expect(await statusOf(id)).toBe('ready');
@@ -203,12 +225,14 @@ describe('transition: invalid transitions -> 409 invalid_transition', () => {
   it('rejects an unknown target status', async () => {
     const id = await newOrder(A, 'ORD-T7');
     const err = await pool
-      .withTenant(A, (tx) => transition(tx, { entity: 'order', id, to: 'no_such_status', actor: system }, { queue }))
+      .withTenant(A, (tx) =>
+        transition(tx, { entity: 'order', id, to: 'no_such_status', actor: system }, { queue }),
+      )
       .catch((e) => e);
     expect(err).toMatchObject({ code: 'invalid_transition', status: 409 });
   });
 
-  it('returns not_found (404) for a missing id and for another company\'s row', async () => {
+  it("returns not_found (404) for a missing id and for another company's row", async () => {
     const other = await newOrder(B, 'ORD-T8');
     for (const id of [other, '99999999-9999-4999-8999-999999999999']) {
       const err = await pool
@@ -236,10 +260,14 @@ describe('transition: configuration, not code', () => {
     );
     const a = await newOrder(A, 'ORD-T9');
     const b = await newOrder(B, 'ORD-T10');
-    await pool.withTenant(A, (tx) => transition(tx, { entity: 'order', id: a, to: 'on_hold', actor: dispatcher }, { queue }));
+    await pool.withTenant(A, (tx) =>
+      transition(tx, { entity: 'order', id: a, to: 'on_hold', actor: dispatcher }, { queue }),
+    );
     expect(await statusOf(a)).toBe('on_hold');
     const err = await pool
-      .withTenant(B, (tx) => transition(tx, { entity: 'order', id: b, to: 'on_hold', actor: dispatcher }, { queue }))
+      .withTenant(B, (tx) =>
+        transition(tx, { entity: 'order', id: b, to: 'on_hold', actor: dispatcher }, { queue }),
+      )
       .catch((e) => e);
     expect(err).toMatchObject({ code: 'invalid_transition', status: 409 });
     expect(await statusOf(b)).toBe('new');
@@ -254,10 +282,14 @@ describe('transition: configuration, not code', () => {
     const b = await newOrder(B, 'ORD-T11');
     const a = await newOrder(A, 'ORD-T12');
     const err = await pool
-      .withTenant(B, (tx) => transition(tx, { entity: 'order', id: b, to: 'ready', actor: dispatcher }, { queue }))
+      .withTenant(B, (tx) =>
+        transition(tx, { entity: 'order', id: b, to: 'ready', actor: dispatcher }, { queue }),
+      )
       .catch((e) => e);
     expect(err).toMatchObject({ code: 'invalid_transition', status: 409 });
-    await pool.withTenant(A, (tx) => transition(tx, { entity: 'order', id: a, to: 'ready', actor: dispatcher }, { queue }));
+    await pool.withTenant(A, (tx) =>
+      transition(tx, { entity: 'order', id: a, to: 'ready', actor: dispatcher }, { queue }),
+    );
     expect(await statusOf(a)).toBe('ready');
   });
 });
@@ -266,8 +298,12 @@ describe('transition: same transaction (events exactly once, rollback leaves not
   it('writes the event exactly once even when two transitions race for the same row', async () => {
     const id = await newOrder(A, 'ORD-T13');
     const results = await Promise.allSettled([
-      pool.withTenant(A, (tx) => transition(tx, { entity: 'order', id, to: 'ready', actor: system }, { queue })),
-      pool.withTenant(A, (tx) => transition(tx, { entity: 'order', id, to: 'ready', actor: system }, { queue })),
+      pool.withTenant(A, (tx) =>
+        transition(tx, { entity: 'order', id, to: 'ready', actor: system }, { queue }),
+      ),
+      pool.withTenant(A, (tx) =>
+        transition(tx, { entity: 'order', id, to: 'ready', actor: system }, { queue }),
+      ),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
@@ -283,7 +319,13 @@ describe('transition: same transaction (events exactly once, rollback leaves not
       pool.withTenant(A, async (tx) => {
         await transition(
           tx,
-          { entity: 'order', id, to: 'ready', actor: system, sideEffects: [{ name: 'notify.whatsapp', data: { n: 1 } }] },
+          {
+            entity: 'order',
+            id,
+            to: 'ready',
+            actor: system,
+            sideEffects: [{ name: 'notify.whatsapp', data: { n: 1 } }],
+          },
           { queue },
         );
         throw new Error('boom after transition');
@@ -303,7 +345,11 @@ describe('transition: same transaction (events exactly once, rollback leaves not
     };
     await expect(
       pool.withTenant(A, (tx) =>
-        transition(tx, { entity: 'order', id, to: 'ready', actor: system, sideEffects: [{ name: 'x' }] }, { queue: broken }),
+        transition(
+          tx,
+          { entity: 'order', id, to: 'ready', actor: system, sideEffects: [{ name: 'x' }] },
+          { queue: broken },
+        ),
       ),
     ).rejects.toThrow('queue down');
     expect(await statusOf(id)).toBe('new');
