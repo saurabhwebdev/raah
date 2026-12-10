@@ -14,6 +14,19 @@ server. It works the GitHub ticket issues (`week-1`, then `week-2`) in dependenc
 Agents run with `--permission-mode auto` and the project's `.claude/settings.json` deny list. No
 permission-bypass flags are used.
 
+## Phase scope and automatic stop
+
+The runner only works on tickets of the current phase: issues labelled `week-1` or `week-2` (set with
+`RAAH_PHASE_WEEKS`, default `week-1,week-2`). Epics and unlabelled issues are never picked. Follow-up tickets
+that agents split out during the phase are titled like `F-04b: ...` and carry the week label, so they are
+included.
+
+When every phase ticket is closed, or the only open ones are blocked (or out of retries, or waiting on those),
+the runner pauses itself cleanly by writing `ops/agents/STOP`. It tells the Agent Office ("Weeks 1-2
+complete · agents paused") and opens a `decision-needed` issue ("Weeks 1-2 complete: review before the next
+phase") listing merged tickets with PRs, blocked tickets, open decisions, follow-ups and usage. Nothing from
+week 3 starts until Saurabh reviews it and resumes.
+
 ## Commands
 
 ```bash
