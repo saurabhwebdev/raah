@@ -1,0 +1,9 @@
+node_modules
+pnpm-lock.yaml
+*.md
+docs
+poc
+ops
+tests/schema
+vroom-conf
+.claude

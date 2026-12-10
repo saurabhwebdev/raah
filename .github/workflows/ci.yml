@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: '3.12'
       - run: pip install ruff==0.17.6
       - run: ruff check .
 
@@ -77,7 +77,7 @@ jobs:
   app:
     name: Typecheck, unit + integration tests
     needs: detect
-    if: needs.detect.outputs.has_node == 'true'   # skipped until F-01 adds the pnpm workspace
+    if: needs.detect.outputs.has_node == 'true' # skipped until F-01 adds the pnpm workspace
     runs-on: ubuntu-latest
     services:
       postgis:
@@ -95,6 +95,7 @@ jobs:
           --health-retries 20
     env:
       DATABASE_URL: postgres://ci:ci-throwaway-password@localhost:5432/raah_test
+      PGPASSWORD: ci-throwaway-password
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -103,16 +104,18 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm -r --if-present typecheck
-      - run: pnpm -r --if-present lint
-      - run: pnpm -r --if-present test
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
+      - run: pnpm test:db
       - run: pnpm -r --if-present test:integration
       - run: pnpm -r --if-present test:tenant-leak
 
   e2e:
     name: E2E (web)
     needs: detect
-    if: needs.detect.outputs.has_web == 'true'     # skipped until the web app exists
+    if: needs.detect.outputs.has_web == 'true' # skipped until the web app exists
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

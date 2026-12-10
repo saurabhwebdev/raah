@@ -7,14 +7,14 @@ services:
     image: postgis/postgis:16-3.4
     env_file: .env
     ports:
-      - "127.0.0.1:5434:5432"
+      - '127.0.0.1:5434:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
     restart: unless-stopped
     cpus: 2
     mem_limit: 4g
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U raah -d raah"]
+      test: ['CMD-SHELL', 'pg_isready -U raah -d raah']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -25,7 +25,7 @@ services:
     volumes:
       - ./osrm-data:/data:ro
     ports:
-      - "127.0.0.1:5001:5000"
+      - '127.0.0.1:5001:5000'
     restart: unless-stopped
     cpus: 4
     mem_limit: 12g
@@ -37,7 +37,7 @@ services:
     volumes:
       - ./vroom-conf:/conf
     ports:
-      - "127.0.0.1:3001:3000"
+      - '127.0.0.1:3001:3000'
     depends_on:
       - osrm
     restart: unless-stopped
