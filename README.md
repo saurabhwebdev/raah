@@ -58,7 +58,8 @@ docker compose -p raah down      # stop (keeps the database volume; never add -v
 ```bash
 pnpm install
 pnpm dev     # docker compose -p raah up -d, waits for PostGIS, then starts the API on 127.0.0.1:3010 (PORT to change; 3000 is used by other apps on the shared server)
-pnpm seed    # idempotent demo data (company "demo"); apply docs/build-pack/02-schema.sql first
+pnpm migrate # apply pending migrations (forward-only; pnpm dev runs this too)
+pnpm seed    # idempotent demo data (company "demo"); needs the migrations applied
 curl http://127.0.0.1:3010/health   # {"status":"ok","checks":{"db":..,"osrm":..,"vroom":..,"storage":..}}
 ```
 
@@ -86,6 +87,10 @@ psql -v ON_ERROR_STOP=1 -d raah_test -f tests/schema/schema_test.sql   # prints 
 ```
 
 The schema creates a `raah_app` role (cluster-wide); drop it after testing on a shared server.
+
+Migrations (`packages/db/migrations`, see `packages/db/README.md`) are tested with
+`DATABASE_URL=<throwaway db> TEST_DATABASE_ADMIN_URL=<admin url> pnpm test:db`: migrate up on an empty
+database, re-run is a no-op, `schema_test.sql` passes, and the result matches `02-schema.sql`.
 
 ## Routing proof of concept
 

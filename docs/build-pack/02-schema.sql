@@ -19,6 +19,8 @@
 --   * v1 UI is English only. Config labels are label_en + translations jsonb
 --     ({"hi": "..."}) so more languages can be added without a migration.
 --   * Several trips per van per day are allowed (trip_seq), with a reload gap at the depot.
+--   * This file is the reference schema. Databases are built by the forward-only migrations in
+--     packages/db/migrations (derived from this file; a DB test checks they match). See docs/adr/0001-migrations.md.
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS postgis;

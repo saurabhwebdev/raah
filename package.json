@@ -13,6 +13,7 @@
     "test": "pnpm -r --if-present test && pnpm test:repo",
     "test:repo": "node --test tests/repo/*.test.mjs",
     "test:db": "pnpm --filter @raah/db test:db",
+    "migrate": "bash scripts/migrate.sh",
     "dev": "bash scripts/dev.sh",
     "seed": "bash scripts/seed.sh"
   },
