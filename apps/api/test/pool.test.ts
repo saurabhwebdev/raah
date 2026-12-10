@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import pg from 'pg';
-import { createPool, createProbes } from '../src/probes';
+import { createPool } from '../src/probes';
 import { checkHealth } from '../src/health';
 
 describe('createPool', () => {
@@ -12,22 +12,27 @@ describe('createPool', () => {
 
 const url = process.env.TEST_DATABASE_URL;
 describe.skipIf(!url)('db probe against real PostGIS', () => {
-  it('survives pg_terminate_backend of an idle pooled client and reports db', async () => {
-    const probes = createProbes({ DATABASE_URL: url } as NodeJS.ProcessEnv);
-    await probes.db(); // leaves an idle pooled client
-    const admin = new pg.Client({ connectionString: url });
-    await admin.connect();
-    await admin.query(
-      'select pg_terminate_backend(pid) from pg_stat_activity where pid <> pg_backend_pid() and datname = current_database()',
-    );
-    await admin.end();
-    await new Promise((r) => setTimeout(r, 300));
-    const r = await checkHealth({
-      ...probes,
-      osrm: async () => {},
-      vroom: async () => {},
-      storage: async () => {},
-    });
-    expect(r.checks).toHaveProperty('db');
+  it('recovers after its own idle backend is terminated', async () => {
+    const pool = createPool(url as string);
+    try {
+      const probe = async () => void (await pool.query('select 1'));
+      const {
+        rows: [{ pid }],
+      } = await pool.query('select pg_backend_pid() as pid');
+      const admin = new pg.Client({ connectionString: url });
+      await admin.connect();
+      await admin.query('select pg_terminate_backend($1)', [pid]);
+      await admin.end();
+      await new Promise((r) => setTimeout(r, 300));
+      const r = await checkHealth({
+        db: probe,
+        osrm: async () => {},
+        vroom: async () => {},
+        storage: async () => {},
+      });
+      expect(r.checks.db.ok).toBe(true);
+    } finally {
+      await pool.end();
+    }
   });
 });

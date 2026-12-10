@@ -64,3 +64,13 @@ test('dev and seed load .env via scripts/env.sh, default API port is not 3000', 
   assert.doesNotMatch(text('apps/api/src/server.ts'), /\?\? 3000\b/);
   assert.doesNotMatch(text('apps/api/src/probes.ts'), /raah:raah@/);
 });
+
+test('pnpm dev names its compose services and never starts office', () => {
+  const up = text('scripts/dev.sh')
+    .split('\n')
+    .find((l) => /docker compose .*\bup\b/.test(l));
+  assert.ok(up, 'dev.sh has an up line');
+  for (const svc of ['postgis', 'osrm', 'vroom', 'minio', 'mailpit'])
+    assert.match(up, new RegExp(`\\b${svc}\\b`));
+  assert.doesNotMatch(up, /office/);
+});

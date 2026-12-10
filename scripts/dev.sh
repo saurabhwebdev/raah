@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/env.sh
-docker compose -p raah up -d
+docker compose -p raah up -d postgis osrm vroom minio mailpit
 cid=$(docker compose -p raah ps -q postgis)
 status=unknown
 for _ in $(seq 1 30); do
