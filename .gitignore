@@ -21,6 +21,12 @@ poc/routing/results/map.html
 .idea/
 .vscode/
 
+# Agent Office (hook settings)
+.claude/office.env
+
+# node
+dist/
+
 # Agent runner (secrets, logs, state)
 ops/agents/agents.env
 ops/agents/logs/

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raah HQ · Agent Office</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/office.css">
+</head>
+<body>
+<header id="bar">
+  <div class="brand"><span id="live" class="live"></span><span>Raah HQ · Agent Office</span><span id="mode" class="chip demo" hidden>DEMO</span></div>
+  <div class="chips">
+    <a id="chip-ci" class="chip" target="_blank" rel="noopener">CI …</a>
+    <span id="chip-tests" class="chip">Tests …</span>
+    <a id="chip-prs" class="chip" target="_blank" rel="noopener">PRs …</a>
+    <span id="chip-spend" class="chip">Spend …</span>
+    <span id="chip-clock" class="chip">--:--</span>
+    <label class="chip toggle"><input type="checkbox" id="demo-toggle"> Demo</label>
+  </div>
+</header>
+<main>
+  <div id="stage"><canvas id="office" width="1280" height="720"></canvas><div id="conn" class="conn" hidden>Reconnecting…</div></div>
+  <aside id="panel" hidden>
+    <button id="panel-close" class="close" aria-label="Close">×</button>
+    <div id="panel-body"></div>
+  </aside>
+</main>
+<script type="module" src="/office.js"></script>
+</body>
+</html>

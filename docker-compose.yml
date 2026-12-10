@@ -44,5 +44,27 @@ services:
     cpus: 4
     mem_limit: 4g
 
+  office:
+    # Agent Office: live pixel-art view of the agent team (apps/office). Open with /?token=$OFFICE_TOKEN
+    build:
+      context: .
+      dockerfile: apps/office/Dockerfile
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgis:5432/${POSTGRES_DB}
+      OFFICE_TOKEN: ${OFFICE_TOKEN:?set OFFICE_TOKEN in .env}
+      OFFICE_GITHUB_REPO: ${OFFICE_GITHUB_REPO:-saurabhwebdev/raah}
+      OFFICE_BUDGET_INR: ${OFFICE_BUDGET_INR:-}
+      GH_HOSTS_FILE: /run/gh/hosts.yml
+    volumes:
+      # gh CLI login, read-only, so the office can poll GitHub; the token is never copied into the image or repo
+      - ${GH_HOSTS_FILE:-/dev/null}:/run/gh/hosts.yml:ro
+    ports:
+      - "127.0.0.1:4300:4300"
+    depends_on:
+      - postgis
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 512m
+
 volumes:
   pgdata:

@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { fromHook, resolveRole, ticketFromBranch } from "../src/events.js";
+
+describe("hook payload -> OfficeEvent", () => {
+  it("maps an Edit by a subagent, keeps the path relative and never stores file contents", () => {
+    const ev = fromHook({
+      hook_event_name: "PreToolUse", session_id: "s1", cwd: "/srv/raah", agent_type: "backend-dev",
+      tool_name: "Edit", tool_input: { file_path: "/srv/raah/apps/api/src/x.ts", old_string: "SECRET_A", new_string: "SECRET_B" },
+    }, { branch: "feat/F-04-tenancy" });
+    expect(ev.role).toBe("backend-dev");
+    expect(ev.file).toBe("apps/api/src/x.ts");
+    expect(ev.ticket).toBe("F-04");
+    expect(ev.summary).toBe("Editing apps/api/src/x.ts");
+    expect(JSON.stringify(ev)).not.toContain("SECRET_");
+  });
+  it("parses test counts from a Bash PostToolUse", () => {
+    const ev = fromHook({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "pnpm test" },
+      tool_response: { stdout: "Tests  41 passed | 1 failed" } }, {});
+    expect(ev.data.tests).toEqual({ passed: 41, failed: 1 });
+  });
+  it("marks notifications as waiting", () => {
+    const ev = fromHook({ hook_event_name: "Notification", message: "Claude needs your permission" }, { role: "devops" });
+    expect(ev.role).toBe("devops");
+    expect(ev.data.waiting).toBe(true);
+  });
+  it("resolves roles: subagent type, then header, else orchestrator", () => {
+    expect(resolveRole("reviewer-a", "devops")).toBe("reviewer-a");
+    expect(resolveRole("general-purpose", "devops")).toBe("devops");
+    expect(resolveRole(undefined, undefined)).toBe("orchestrator");
+  });
+  it("finds tickets in branch names", () => {
+    expect(ticketFromBranch("feat/M-12-restricted-zones")).toBe("M-12");
+    expect(ticketFromBranch("fix/42-null-check")).toBe("#42");
+    expect(ticketFromBranch("main")).toBeUndefined();
+  });
+});

@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+osrm-data
+poc
+.git
+.env
+.env.*
+.claude
+**/.venv
+docs
+tests
+vroom-conf
