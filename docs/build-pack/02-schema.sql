@@ -16,9 +16,13 @@
 --     RLS policies compare company_id with app.company_id().
 --   * events is append-only (UPDATE/DELETE blocked by trigger) and NOTIFYs
 --     channel 'raah_events' for the live view.
+--   * v1 UI is English only. Config labels are label_en + translations jsonb
+--     ({"hi": "..."}) so more languages can be added without a migration.
+--   * Several trips per van per day are allowed (trip_seq), with a reload gap at the depot.
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS btree_gist;  -- exclusion constraint: a van's trips must not overlap
 CREATE EXTENSION IF NOT EXISTS pgcrypto;   -- digest() for hashing; gen_random_uuid() is core in PG13+
 
 CREATE SCHEMA IF NOT EXISTS app;   -- helper functions
@@ -166,7 +170,7 @@ CREATE TABLE status_definitions (
   entity      text NOT NULL CHECK (entity IN ('order','order_line','trip','stop','payment','cash_handover','plan_run')),
   code        text NOT NULL CHECK (code ~ '^[a-z_]+$'),
   label_en    text NOT NULL,
-  label_hi    text NOT NULL,
+  translations jsonb NOT NULL DEFAULT '{}',  -- {"hi": "..."}; v1 UI shows label_en
   is_terminal boolean NOT NULL DEFAULT false,
   sort        int NOT NULL DEFAULT 0,
   active      boolean NOT NULL DEFAULT true,
@@ -192,7 +196,7 @@ CREATE TABLE failure_reasons (
   company_id          uuid REFERENCES companies(id) ON DELETE CASCADE,
   code                text NOT NULL CHECK (code ~ '^[a-z_]+$'),
   label_en            text NOT NULL,
-  label_hi            text NOT NULL,
+  translations        jsonb NOT NULL DEFAULT '{}',  -- {"hi": "..."}; v1 UI shows label_en
   applies_to          text NOT NULL DEFAULT 'stop' CHECK (applies_to IN ('stop','order_line')),
   default_next_action text NOT NULL CHECK (default_next_action IN ('retry_today','retry_tomorrow','return_to_depot','cancel')),
   requires_photo      boolean NOT NULL DEFAULT false,
@@ -209,7 +213,7 @@ CREATE TABLE payment_types (
   company_id         uuid REFERENCES companies(id) ON DELETE CASCADE,
   code               text NOT NULL CHECK (code ~ '^[a-z_]+$'),
   label_en           text NOT NULL,
-  label_hi           text NOT NULL,
+  translations       jsonb NOT NULL DEFAULT '{}',  -- {"hi": "..."}; v1 UI shows label_en
   is_cash            boolean NOT NULL DEFAULT false,   -- goes into the driver's cash handover
   is_credit          boolean NOT NULL DEFAULT false,   -- no money collected, adds to outlet balance
   requires_reference boolean NOT NULL DEFAULT false,   -- UPI ref / cheque number
@@ -240,6 +244,17 @@ CREATE TABLE company_settings (
   PRIMARY KEY (company_id, key)
 );
 
+-- Encrypted per-company secrets: Google Maps API key, WhatsApp provider token, SMS key.
+-- Encrypted in the app with the server key (envelope encryption); never returned by the API.
+CREATE TABLE company_secrets (
+  company_id   uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  key          text NOT NULL,     -- 'geocoder.google.api_key', 'whatsapp.token', ...
+  value_encrypted bytea NOT NULL,
+  key_version  int NOT NULL DEFAULT 1,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (company_id, key)
+);
+
 -- Traffic model (POC: traffic.yml). source = 'estimate' until calibrated from real arrivals.
 CREATE TABLE traffic_profiles (
   id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -249,7 +264,8 @@ CREATE TABLE traffic_profiles (
   lgv_speed_factor  numeric(4,2) NOT NULL DEFAULT 1.10 CHECK (lgv_speed_factor BETWEEN 0.5 AND 3),
   hourly_factors    jsonb NOT NULL,     -- {"weekday": [24 numbers], "saturday": [...], "sunday": [...]}
   default_zone_factor numeric(4,2) NOT NULL DEFAULT 1.00,
-  source            text NOT NULL DEFAULT 'estimate' CHECK (source IN ('estimate','calibrated')),
+  source            text NOT NULL DEFAULT 'estimate' CHECK (source IN ('estimate','calibrated','learned')),
+  min_samples       int NOT NULL DEFAULT 30,      -- learned cells with fewer samples fall back to these factors
   calibrated_at     timestamptz,
   calibration_stats jsonb,              -- sample size, error before/after
   active            boolean NOT NULL DEFAULT true,
@@ -280,6 +296,9 @@ CREATE TABLE depots (
   lunch_from            time DEFAULT '13:00',
   lunch_to              time DEFAULT '15:00',
   lunch_minutes         int  NOT NULL DEFAULT 30,
+  working_days          smallint[] NOT NULL DEFAULT '{1,2,3,4,5,6}',  -- ISO weekday 1=Mon .. 7=Sun
+  reload_minutes        int  NOT NULL DEFAULT 30 CHECK (reload_minutes >= 0),  -- between trips of one van
+  multi_trip_mode       text NOT NULL DEFAULT 'allow' CHECK (multi_trip_mode IN ('single','allow','force')),
   active                boolean NOT NULL DEFAULT true,
   custom                jsonb NOT NULL DEFAULT '{}',
   created_at            timestamptz NOT NULL DEFAULT now(),
@@ -307,6 +326,43 @@ CREATE TABLE zones (
   UNIQUE (company_id, number),
   UNIQUE (company_id, code)
 );
+
+-- Depot holidays (planner and retry_tomorrow skip these and non-working weekdays).
+CREATE TABLE depot_holidays (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  depot_id    uuid NOT NULL REFERENCES depots(id) ON DELETE CASCADE,
+  holiday_date date NOT NULL,
+  name        text NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (depot_id, holiday_date)
+);
+
+-- Van access rules: no-entry or avoid areas by vehicle class, weekday and time band (configurable data).
+CREATE TABLE restricted_zones (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id      uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  number          text NOT NULL,
+  depot_id        uuid REFERENCES depots(id),          -- NULL = all depots
+  name            text NOT NULL,
+  area            geography(MultiPolygon,4326) NOT NULL,
+  rule            text NOT NULL DEFAULT 'no_entry' CHECK (rule IN ('no_entry','avoid')),
+  vehicle_classes text[],                              -- NULL = all classes
+  weekdays        smallint[] NOT NULL DEFAULT '{1,2,3,4,5,6,7}',
+  time_bands      jsonb NOT NULL DEFAULT '[]',         -- [{"from":"08:00","to":"11:00"}]; [] = all day
+  penalty_minutes int CHECK (penalty_minutes >= 0),    -- for rule = avoid
+  source_note     text,                                -- e.g. traffic police order no. and date
+  valid_from      date,
+  valid_to        date,
+  active          boolean NOT NULL DEFAULT true,
+  custom          jsonb NOT NULL DEFAULT '{}',
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (company_id, number),
+  CHECK (valid_to IS NULL OR valid_from IS NULL OR valid_to >= valid_from)
+);
+CREATE INDEX restricted_zones_area_gix ON restricted_zones USING gist (area);
 
 CREATE TABLE outlets (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -380,6 +436,7 @@ CREATE TABLE vehicles (
   number           text NOT NULL,
   registration_no  text NOT NULL,
   model            text,                       -- 'Tata Ace', 'Bolero Pickup'
+  vehicle_class    text NOT NULL DEFAULT 'lcv' CHECK (vehicle_class IN ('two_wheeler','three_wheeler','lcv','mcv','hcv')),
   capacity_crates  int NOT NULL CHECK (capacity_crates >= 0),
   capacity_kg      int NOT NULL CHECK (capacity_kg >= 0),
   capacity_volume_l int CHECK (capacity_volume_l >= 0),
@@ -555,12 +612,14 @@ CREATE TABLE trips (
   vehicle_id        uuid NOT NULL REFERENCES vehicles(id),
   driver_id         uuid REFERENCES drivers(id),
   trip_date         date NOT NULL,
-  trip_seq          smallint NOT NULL DEFAULT 1 CHECK (trip_seq = 1),   -- v1: one trip per van per day
+  trip_seq          smallint NOT NULL DEFAULT 1 CHECK (trip_seq BETWEEN 1 AND 6),  -- 1st, 2nd ... trip of this van today
   status            text NOT NULL DEFAULT 'planned',
   planned_start     timestamptz,
   planned_end       timestamptz,
   planned_km        numeric(8,2),
   planned_geometry  geography(LineString,4326),
+  crates_loaded     int,
+  crates_returned   int,
   loading_started_at timestamptz,
   loaded_at         timestamptz,
   started_at        timestamptz,
@@ -572,7 +631,12 @@ CREATE TABLE trips (
   created_at        timestamptz NOT NULL DEFAULT now(),
   updated_at        timestamptz NOT NULL DEFAULT now(),
   UNIQUE (company_id, number),
-  UNIQUE (company_id, vehicle_id, trip_date, trip_seq)
+  UNIQUE (company_id, vehicle_id, trip_date, trip_seq),
+  CHECK (planned_end IS NULL OR planned_start IS NULL OR planned_end > planned_start),
+  -- the same van cannot have two trips at overlapping planned times
+  CONSTRAINT trips_no_overlap EXCLUDE USING gist (
+    vehicle_id WITH =, tstzrange(planned_start, planned_end) WITH &&)
+    WHERE (planned_start IS NOT NULL AND planned_end IS NOT NULL AND status <> 'cancelled')
 );
 CREATE INDEX trips_day_idx ON trips (company_id, depot_id, trip_date, status);
 CREATE INDEX trips_driver_idx ON trips (company_id, driver_id, trip_date);
@@ -774,6 +838,46 @@ CREATE TABLE invoices (
 );
 
 -- -----------------------------------------------------------------------------
+-- Learned traffic: one row per driven leg (stop to stop), then aggregated per cell
+-- -----------------------------------------------------------------------------
+CREATE TABLE traffic_observations (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id       uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  depot_id         uuid NOT NULL REFERENCES depots(id),
+  trip_id          uuid NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  from_stop_id     uuid REFERENCES stops(id),      -- NULL = depot
+  to_stop_id       uuid REFERENCES stops(id),      -- NULL = depot
+  zone_id          uuid REFERENCES zones(id),      -- zone of the leg's midpoint
+  vehicle_class    text NOT NULL,
+  departed_at      timestamptz NOT NULL,
+  arrived_at       timestamptz NOT NULL,
+  hour_of_week     smallint NOT NULL CHECK (hour_of_week BETWEEN 0 AND 167),  -- Mon 00h = 0, local time
+  free_flow_s      int NOT NULL CHECK (free_flow_s > 0),  -- OSRM time for the same leg
+  actual_s         int NOT NULL CHECK (actual_s > 0),
+  gps_km           numeric(7,2),
+  usable           boolean NOT NULL DEFAULT true,  -- false when GPS gaps / detours make it unreliable
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX traffic_obs_cell_idx ON traffic_observations (company_id, depot_id, zone_id, vehicle_class, hour_of_week);
+
+CREATE TABLE traffic_cells (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id       uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  traffic_profile_id uuid NOT NULL REFERENCES traffic_profiles(id) ON DELETE CASCADE,
+  zone_id          uuid REFERENCES zones(id),      -- NULL = whole depot area
+  vehicle_class    text NOT NULL,
+  hour_of_week     smallint NOT NULL CHECK (hour_of_week BETWEEN 0 AND 167),
+  factor           numeric(5,3) NOT NULL CHECK (factor > 0),   -- median(actual / free_flow), trimmed
+  samples          int NOT NULL,
+  p80_factor       numeric(5,3),
+  computed_at      timestamptz NOT NULL DEFAULT now(),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  UNIQUE NULLS NOT DISTINCT (traffic_profile_id, zone_id, vehicle_class, hour_of_week)
+);
+
+-- -----------------------------------------------------------------------------
 -- GPS (raw pings kept 90 days, then rolled up)
 -- -----------------------------------------------------------------------------
 CREATE TABLE gps_pings (
@@ -934,6 +1038,7 @@ CREATE TABLE notifications (
 CREATE TRIGGER num BEFORE INSERT ON traffic_profiles FOR EACH ROW EXECUTE FUNCTION app.assign_number('TRF');
 CREATE TRIGGER num BEFORE INSERT ON depots          FOR EACH ROW EXECUTE FUNCTION app.assign_number('DEP');
 CREATE TRIGGER num BEFORE INSERT ON zones           FOR EACH ROW EXECUTE FUNCTION app.assign_number('ZON');
+CREATE TRIGGER num BEFORE INSERT ON restricted_zones FOR EACH ROW EXECUTE FUNCTION app.assign_number('RZN');
 CREATE TRIGGER num BEFORE INSERT ON outlets         FOR EACH ROW EXECUTE FUNCTION app.assign_number('OUT');
 CREATE TRIGGER num BEFORE INSERT ON items           FOR EACH ROW EXECUTE FUNCTION app.assign_number('ITM');
 CREATE TRIGGER num BEFORE INSERT ON vehicles        FOR EACH ROW EXECUTE FUNCTION app.assign_number('VEH');
@@ -952,7 +1057,7 @@ CREATE TRIGGER num BEFORE INSERT ON invoices        FOR EACH ROW EXECUTE FUNCTIO
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['traffic_profiles','depots','zones','outlets','items','vehicles','drivers','import_batches',
+  FOREACH t IN ARRAY ARRAY['traffic_profiles','depots','zones','restricted_zones','outlets','items','vehicles','drivers','import_batches',
                            'orders','plan_runs','trips','stops','returns','payments','cash_handovers','invoices'] LOOP
     EXECUTE format('ALTER TABLE %I ALTER COLUMN number DROP NOT NULL', t);
     EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (number IS NOT NULL) NOT VALID', t, t || '_number_set');
@@ -982,7 +1087,8 @@ END $$;
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['number_sequences','memberships','import_mappings','company_settings','traffic_profiles',
+  FOREACH t IN ARRAY ARRAY['number_sequences','memberships','import_mappings','company_settings','company_secrets',
+      'traffic_profiles','depot_holidays','restricted_zones','traffic_observations','traffic_cells',
       'depots','zones','outlets','items','vehicles','drivers','import_batches','orders','order_lines','plan_runs',
       'matrix_cache','trips','stops','stop_orders','attempts','proofs','returns','crate_movements','payments',
       'cash_handovers','invoices','gps_pings','gps_track_daily','events','api_keys','webhook_endpoints',
@@ -1021,52 +1127,52 @@ GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA app TO raah_app;
 -- -----------------------------------------------------------------------------
 -- Seed: global default configuration for Indian FMCG distribution
 -- -----------------------------------------------------------------------------
-INSERT INTO status_definitions (company_id, entity, code, label_en, label_hi, is_terminal, sort) VALUES
-  (NULL,'order','new','New','नया',false,10),
-  (NULL,'order','ready','Ready to plan','प्लान के लिए तैयार',false,20),
-  (NULL,'order','planned','Planned','प्लान किया गया',false,30),
-  (NULL,'order','loaded','Loaded','लोड किया गया',false,40),
-  (NULL,'order','out_for_delivery','Out for delivery','डिलीवरी के लिए निकला',false,50),
-  (NULL,'order','delivered','Delivered','डिलीवर हुआ',true,60),
-  (NULL,'order','partially_delivered','Partially delivered','आंशिक डिलीवरी',true,70),
-  (NULL,'order','failed','Not delivered','डिलीवर नहीं हुआ',false,80),
-  (NULL,'order','returned','Returned to depot','डिपो वापस',true,90),
-  (NULL,'order','cancelled','Cancelled','रद्द',true,100),
-  (NULL,'order_line','pending','Pending','बाकी',false,10),
-  (NULL,'order_line','delivered','Delivered','डिलीवर हुआ',true,20),
-  (NULL,'order_line','partial','Partly delivered','आंशिक',true,30),
-  (NULL,'order_line','refused','Refused','मना किया',true,40),
-  (NULL,'trip','planned','Planned','प्लान किया गया',false,10),
-  (NULL,'trip','loading','Loading','लोडिंग',false,20),
-  (NULL,'trip','loaded','Loaded','लोड हुआ',false,30),
-  (NULL,'trip','in_progress','On the road','रास्ते में',false,40),
-  (NULL,'trip','returning','Returning to depot','डिपो लौट रहा',false,50),
-  (NULL,'trip','completed','Completed','पूरा',false,60),
-  (NULL,'trip','closed','Closed (cash settled)','बंद (कैश जमा)',true,70),
-  (NULL,'trip','cancelled','Cancelled','रद्द',true,80),
-  (NULL,'stop','planned','Planned','प्लान किया गया',false,10),
-  (NULL,'stop','en_route','On the way','रास्ते में',false,20),
-  (NULL,'stop','arrived','Arrived','पहुँच गया',false,30),
-  (NULL,'stop','unloading','Unloading','सामान उतार रहे',false,40),
-  (NULL,'stop','delivered','Delivered','डिलीवर हुआ',true,50),
-  (NULL,'stop','partially_delivered','Partially delivered','आंशिक डिलीवरी',true,60),
-  (NULL,'stop','failed','Not delivered','डिलीवर नहीं हुआ',true,70),
-  (NULL,'stop','skipped','Skipped / moved','छोड़ा / बदला',true,80),
-  (NULL,'payment','collected','Collected','वसूल',false,10),
-  (NULL,'payment','handed_over','Handed over','जमा किया',false,20),
-  (NULL,'payment','verified','Verified','जाँचा गया',true,30),
-  (NULL,'payment','bounced','Bounced / reversed','बाउंस / वापस',true,40),
-  (NULL,'payment','voided','Voided','रद्द',true,50),
-  (NULL,'cash_handover','open','Open','खुला',false,10),
-  (NULL,'cash_handover','submitted','Submitted by driver','ड्राइवर ने जमा किया',false,20),
-  (NULL,'cash_handover','settled','Settled','मिलान पूरा',true,30),
-  (NULL,'cash_handover','disputed','Short / excess','कम / ज़्यादा',false,40),
-  (NULL,'plan_run','queued','Queued','कतार में',false,10),
-  (NULL,'plan_run','running','Running','चल रहा',false,20),
-  (NULL,'plan_run','done','Ready to review','देखने के लिए तैयार',false,30),
-  (NULL,'plan_run','applied','Applied','लागू',true,40),
-  (NULL,'plan_run','failed','Failed','विफल',true,50),
-  (NULL,'plan_run','discarded','Discarded','हटाया',true,60);
+INSERT INTO status_definitions (company_id, entity, code, label_en, translations, is_terminal, sort) VALUES
+  (NULL,'order','new','New','{"hi": "नया"}',false,10),
+  (NULL,'order','ready','Ready to plan','{"hi": "प्लान के लिए तैयार"}',false,20),
+  (NULL,'order','planned','Planned','{"hi": "प्लान किया गया"}',false,30),
+  (NULL,'order','loaded','Loaded','{"hi": "लोड किया गया"}',false,40),
+  (NULL,'order','out_for_delivery','Out for delivery','{"hi": "डिलीवरी के लिए निकला"}',false,50),
+  (NULL,'order','delivered','Delivered','{"hi": "डिलीवर हुआ"}',true,60),
+  (NULL,'order','partially_delivered','Partially delivered','{"hi": "आंशिक डिलीवरी"}',true,70),
+  (NULL,'order','failed','Not delivered','{"hi": "डिलीवर नहीं हुआ"}',false,80),
+  (NULL,'order','returned','Returned to depot','{"hi": "डिपो वापस"}',true,90),
+  (NULL,'order','cancelled','Cancelled','{"hi": "रद्द"}',true,100),
+  (NULL,'order_line','pending','Pending','{"hi": "बाकी"}',false,10),
+  (NULL,'order_line','delivered','Delivered','{"hi": "डिलीवर हुआ"}',true,20),
+  (NULL,'order_line','partial','Partly delivered','{"hi": "आंशिक"}',true,30),
+  (NULL,'order_line','refused','Refused','{"hi": "मना किया"}',true,40),
+  (NULL,'trip','planned','Planned','{"hi": "प्लान किया गया"}',false,10),
+  (NULL,'trip','loading','Loading','{"hi": "लोडिंग"}',false,20),
+  (NULL,'trip','loaded','Loaded','{"hi": "लोड हुआ"}',false,30),
+  (NULL,'trip','in_progress','On the road','{"hi": "रास्ते में"}',false,40),
+  (NULL,'trip','returning','Returning to depot','{"hi": "डिपो लौट रहा"}',false,50),
+  (NULL,'trip','completed','Completed','{"hi": "पूरा"}',false,60),
+  (NULL,'trip','closed','Closed (cash settled)','{"hi": "बंद (कैश जमा)"}',true,70),
+  (NULL,'trip','cancelled','Cancelled','{"hi": "रद्द"}',true,80),
+  (NULL,'stop','planned','Planned','{"hi": "प्लान किया गया"}',false,10),
+  (NULL,'stop','en_route','On the way','{"hi": "रास्ते में"}',false,20),
+  (NULL,'stop','arrived','Arrived','{"hi": "पहुँच गया"}',false,30),
+  (NULL,'stop','unloading','Unloading','{"hi": "सामान उतार रहे"}',false,40),
+  (NULL,'stop','delivered','Delivered','{"hi": "डिलीवर हुआ"}',true,50),
+  (NULL,'stop','partially_delivered','Partially delivered','{"hi": "आंशिक डिलीवरी"}',true,60),
+  (NULL,'stop','failed','Not delivered','{"hi": "डिलीवर नहीं हुआ"}',true,70),
+  (NULL,'stop','skipped','Skipped / moved','{"hi": "छोड़ा / बदला"}',true,80),
+  (NULL,'payment','collected','Collected','{"hi": "वसूल"}',false,10),
+  (NULL,'payment','handed_over','Handed over','{"hi": "जमा किया"}',false,20),
+  (NULL,'payment','verified','Verified','{"hi": "जाँचा गया"}',true,30),
+  (NULL,'payment','bounced','Bounced / reversed','{"hi": "बाउंस / वापस"}',true,40),
+  (NULL,'payment','voided','Voided','{"hi": "रद्द"}',true,50),
+  (NULL,'cash_handover','open','Open','{"hi": "खुला"}',false,10),
+  (NULL,'cash_handover','submitted','Submitted by driver','{"hi": "ड्राइवर ने जमा किया"}',false,20),
+  (NULL,'cash_handover','settled','Settled','{"hi": "मिलान पूरा"}',true,30),
+  (NULL,'cash_handover','disputed','Short / excess','{"hi": "कम / ज़्यादा"}',false,40),
+  (NULL,'plan_run','queued','Queued','{"hi": "कतार में"}',false,10),
+  (NULL,'plan_run','running','Running','{"hi": "चल रहा"}',false,20),
+  (NULL,'plan_run','done','Ready to review','{"hi": "देखने के लिए तैयार"}',false,30),
+  (NULL,'plan_run','applied','Applied','{"hi": "लागू"}',true,40),
+  (NULL,'plan_run','failed','Failed','{"hi": "विफल"}',true,50),
+  (NULL,'plan_run','discarded','Discarded','{"hi": "हटाया"}',true,60);
 
 INSERT INTO status_transitions (company_id, entity, from_code, to_code, roles) VALUES
   (NULL,'order','new','ready','{dispatcher,admin,system}'),
@@ -1117,25 +1223,25 @@ INSERT INTO status_transitions (company_id, entity, from_code, to_code, roles) V
   (NULL,'plan_run','done','applied','{dispatcher,admin}'),
   (NULL,'plan_run','done','discarded','{dispatcher,admin}');
 
-INSERT INTO failure_reasons (company_id, code, label_en, label_hi, applies_to, default_next_action, requires_photo, requires_note, sort) VALUES
-  (NULL,'shop_closed','Shop closed','दुकान बंद','stop','retry_today',true,false,10),
-  (NULL,'owner_not_available','Owner / receiver not available','मालिक / लेने वाला नहीं है','stop','retry_today',false,false,20),
-  (NULL,'no_payment','No cash / payment not ready','पैसे तैयार नहीं','stop','retry_tomorrow',false,false,30),
-  (NULL,'credit_limit','Credit limit exceeded','उधार सीमा पार','stop','return_to_depot',false,false,40),
-  (NULL,'refused_not_ordered','Refused - did not order','मना किया - ऑर्डर नहीं दिया','stop','return_to_depot',false,true,50),
-  (NULL,'refused_price','Refused - price / scheme dispute','मना किया - रेट / स्कीम विवाद','stop','return_to_depot',false,true,60),
-  (NULL,'outlet_not_found','Outlet not found','दुकान नहीं मिली','stop','retry_tomorrow',false,true,70),
-  (NULL,'no_time','Ran out of time','समय खत्म','stop','retry_tomorrow',false,false,80),
-  (NULL,'access_blocked','Road blocked / no entry','रास्ता बंद / नो एंट्री','stop','retry_tomorrow',true,false,90),
-  (NULL,'vehicle_issue','Vehicle breakdown','गाड़ी खराब','stop','retry_tomorrow',false,true,100),
-  (NULL,'damaged','Damaged','खराब / टूटा','order_line','return_to_depot',true,false,110),
-  (NULL,'expired','Expired / near expiry','एक्सपायर्ड','order_line','return_to_depot',true,false,120),
-  (NULL,'wrong_item','Wrong item / short loaded','गलत सामान / कम लोड','order_line','return_to_depot',false,true,130),
-  (NULL,'refused_item','Refused this item','यह सामान मना किया','order_line','return_to_depot',false,false,140);
+INSERT INTO failure_reasons (company_id, code, label_en, translations, applies_to, default_next_action, requires_photo, requires_note, sort) VALUES
+  (NULL,'shop_closed','Shop closed','{"hi": "दुकान बंद"}','stop','retry_today',true,false,10),
+  (NULL,'owner_not_available','Owner / receiver not available','{"hi": "मालिक / लेने वाला नहीं है"}','stop','retry_today',false,false,20),
+  (NULL,'no_payment','No cash / payment not ready','{"hi": "पैसे तैयार नहीं"}','stop','retry_tomorrow',false,false,30),
+  (NULL,'credit_limit','Credit limit exceeded','{"hi": "उधार सीमा पार"}','stop','return_to_depot',false,false,40),
+  (NULL,'refused_not_ordered','Refused - did not order','{"hi": "मना किया - ऑर्डर नहीं दिया"}','stop','return_to_depot',false,true,50),
+  (NULL,'refused_price','Refused - price / scheme dispute','{"hi": "मना किया - रेट / स्कीम विवाद"}','stop','return_to_depot',false,true,60),
+  (NULL,'outlet_not_found','Outlet not found','{"hi": "दुकान नहीं मिली"}','stop','retry_tomorrow',false,true,70),
+  (NULL,'no_time','Ran out of time','{"hi": "समय खत्म"}','stop','retry_tomorrow',false,false,80),
+  (NULL,'access_blocked','Road blocked / no entry','{"hi": "रास्ता बंद / नो एंट्री"}','stop','retry_tomorrow',true,false,90),
+  (NULL,'vehicle_issue','Vehicle breakdown','{"hi": "गाड़ी खराब"}','stop','retry_tomorrow',false,true,100),
+  (NULL,'damaged','Damaged','{"hi": "खराब / टूटा"}','order_line','return_to_depot',true,false,110),
+  (NULL,'expired','Expired / near expiry','{"hi": "एक्सपायर्ड"}','order_line','return_to_depot',true,false,120),
+  (NULL,'wrong_item','Wrong item / short loaded','{"hi": "गलत सामान / कम लोड"}','order_line','return_to_depot',false,true,130),
+  (NULL,'refused_item','Refused this item','{"hi": "यह सामान मना किया"}','order_line','return_to_depot',false,false,140);
 
-INSERT INTO payment_types (company_id, code, label_en, label_hi, is_cash, is_credit, requires_reference, requires_photo, sort) VALUES
-  (NULL,'cash','Cash','नकद',true,false,false,false,10),
-  (NULL,'upi','UPI','UPI',false,false,true,true,20),
-  (NULL,'cheque','Cheque','चेक',false,false,true,true,30),
-  (NULL,'credit','Credit (pay later)','उधार',false,true,false,false,40),
-  (NULL,'bank_transfer','NEFT / RTGS','बैंक ट्रांसफर',false,false,true,false,50);
+INSERT INTO payment_types (company_id, code, label_en, translations, is_cash, is_credit, requires_reference, requires_photo, sort) VALUES
+  (NULL,'cash','Cash','{"hi": "नकद"}',true,false,false,false,10),
+  (NULL,'upi','UPI','{}',false,false,true,true,20),
+  (NULL,'cheque','Cheque','{"hi": "चेक"}',false,false,true,true,30),
+  (NULL,'credit','Credit (pay later)','{"hi": "उधार"}',false,true,false,false,40),
+  (NULL,'bank_transfer','NEFT / RTGS','{"hi": "बैंक ट्रांसफर"}',false,false,true,false,50);

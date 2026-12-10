@@ -15,7 +15,7 @@ with a cash handover.
 | File | What it answers |
 |---|---|
 | `01-domain.md` | Words we use, the entities and how they relate (ER diagram) |
-| `02-schema.sql` | The Postgres 16 + PostGIS database. Tested: applies cleanly on PostGIS 3.4 |
+| `02-schema.sql` | The Postgres 16 + PostGIS database. Tested by `tests/schema/schema_test.sql` on PostGIS 3.4 |
 | `03-state-machines.md` | Statuses, allowed transitions, who triggers them, side effects |
 | `04-api.md` | REST API, auth, errors, webhooks, driver-app sync contract |
 | `05-screens.md` | Every web and driver-app screen: purpose, elements, actions, empty/error states |
@@ -36,7 +36,10 @@ The routing proof of concept is in `../../poc/routing` (results in `poc/routing/
 - Routing: OSRM (road times) + VROOM (optimiser), self-hosted.
 - Maps: MapLibre GL + OpenFreeMap tiles (no API key).
 - Web: React + shadcn/ui. Driver app: Expo (React Native) with PowerSync for offline.
-- WhatsApp through a BSP (Gupshup or Interakt; see open questions).
+- WhatsApp through a BSP behind a provider interface (provider not chosen yet; console adapter for dev).
+- English-only UI in v1, built i18n-ready (all strings in translation files, no hard-coded text).
+- Everything that differs between distributors is configuration: van access rules, credit policy,
+  working days and holidays, multi-trip mode, geocoder provider.
 - Money is `bigint` paise. Never floats.
 - Every row: `uuid id`, `company_id` (multi-tenant, enforced by Postgres RLS). Main entities also have a
   short readable number per company (`ORD-000123`) and `custom jsonb` for customer-specific fields.
@@ -55,12 +58,14 @@ The routing proof of concept is in `../../poc/routing` (results in `poc/routing/
 - The dispatcher sees in the morning which stops will not fit, with the reason, before vans leave.
 - Big days are split by depot/zone and solved in parallel; distance matrices are cached per depot.
 - Loading bays, loading minutes and earliest loading time are depot settings.
-- One trip per van per day in v1 (second trips made things worse in the POC; revisit later).
+- Several trips per van per day are supported, but the planner only adds a second trip when it reduces vans
+  or unserved stops (in the POC, forcing second trips made a normal day worse: 21 vans instead of 17).
 
 ## v1 scope
 
-Setup (company, depots, zones, vans, drivers, outlets, items, settings), CSV/Excel import with column mapping
-and address clean-up, daily planning, driver app (offline), proof of delivery, partial delivery, failed visits,
+Setup (company, depots, zones, van access rules, working days and holidays, vans, drivers, outlets, items,
+settings incl. credit policy and geocoder), CSV/Excel import with column mapping
+and address clean-up, daily planning (traffic learned from our own GPS, multiple trips per van), driver app (offline), proof of delivery, partial delivery, failed visits,
 payments (cash, UPI, cheque, credit), crates and returns, cash handover, live view, exceptions, WhatsApp
 notifications, GST invoice/challan PDF, REST API + webhooks, basic reports.
 
@@ -72,6 +77,7 @@ notifications, GST invoice/challan PDF, REST API + webhooks, basic reports.
 - Fleet maintenance, fuel, tyres, insurance.
 - Marketplace / load matching / freight exchange.
 - 3PL pricing, rate cards and carrier billing.
-- Multiple trips per van per day; pickups and transfers between depots.
-- Live traffic feeds (we use calibrated profiles; see open questions).
+- Pickups and transfers between depots.
+- Paid live traffic feeds (traffic is learned from our own GPS and stop times; a provider interface is kept).
+- Languages other than English (the app is i18n-ready).
 - Full accounting. Tally integration is "import later", not v1.

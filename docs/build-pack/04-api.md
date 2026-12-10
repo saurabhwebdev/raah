@@ -17,6 +17,9 @@ Base path `/api/v1`. JSON only. All ids are uuids; responses also include the re
   plans, reports and webhooks to live endpoints. (Assumption; see open questions.)
 - Every request runs in one transaction that first calls `set_config('app.company_id', ..., true)`.
 - Role checks happen in the API (see the role column); RLS is the second wall.
+- Credit rules come from company settings: `credit.over_limit` = `block` | `warn` | `approve`,
+  `credit.approver_roles` (e.g. `["dispatcher","admin"]`), `credit.collect_old_balance` = `off` | `optional` | `required`.
+- Responses are English in v1; error `message` texts come from translation files (keyed by `code`).
 
 Roles: **O** owner, **A** admin, **D** dispatcher, **C** accountant (cash/payments), **R** driver, **V** viewer, **K** API key.
 
@@ -51,7 +54,10 @@ Roles: **O** owner, **A** admin, **D** dispatcher, **C** accountant (cash/paymen
 | Config | `GET /config/{statuses,transitions,failure-reasons,payment-types}`, `POST`/`PATCH` same | Read effective config (defaults + overrides), add overrides | all / O A | |
 | Depots | `GET/POST /depots`, `GET/PATCH /depots/{id}` | Depots incl. loading bays, shift, buffer | O A D(read) | |
 | Zones | `GET/POST /zones`, `PATCH /zones/{id}` | Zones, traffic factor, parking minutes | O A D | |
-| Traffic profiles | `GET/POST /traffic-profiles`, `PATCH /traffic-profiles/{id}`, `POST /traffic-profiles/{id}/calibrate` | Hourly factors; run calibration job | O A | |
+| Restricted zones | `GET/POST /restricted-zones`, `PATCH/DELETE /restricted-zones/{id}` | Van access rules: polygon, no-entry/avoid, vehicle classes, weekdays, time bands | O A D | |
+| Holidays | `GET/POST /depots/{id}/holidays`, `DELETE /depots/{id}/holidays/{holiday_id}`; working days via `PATCH /depots/{id}` | Depot calendar | O A D | |
+| Secrets | `PUT /secrets/{key}` (write-only), `DELETE /secrets/{key}`, `GET /secrets` (keys and last update only, never values) | e.g. `geocoder.google.api_key`, `whatsapp.token` | O A | |
+| Traffic profiles | `GET/POST /traffic-profiles`, `PATCH /traffic-profiles/{id}`, `GET /traffic-profiles/{id}/cells`, `POST /traffic-profiles/{id}/learn` | Configured factors (fallback) and learned cells (zone x hour-of-week x vehicle class, with sample counts); re-run learning | O A | |
 | Vehicles | `GET/POST /vehicles`, `PATCH /vehicles/{id}` | Vans and capacities | O A D | |
 | Drivers | `GET/POST /drivers`, `PATCH /drivers/{id}` | Drivers; creating one sends an app invite by WhatsApp/SMS | O A D | |
 | Outlets | `GET/POST /outlets`, `GET/PATCH /outlets/{id}`, `POST /outlets/{id}/geocode`, `POST /outlets/merge` | Outlets, re-geocode, merge duplicates | O A D K | POST |
@@ -59,7 +65,7 @@ Roles: **O** owner, **A** admin, **D** dispatcher, **C** accountant (cash/paymen
 | Imports | `POST /imports` (upload), `POST /imports/{id}/mapping`, `GET /imports/{id}` (preview, errors, duplicates), `POST /imports/{id}/commit` | CSV/Excel import with column mapping | O A D | commit |
 | Import mappings | `GET/POST /import-mappings`, `PATCH/DELETE /import-mappings/{id}` | Saved column mappings | O A D | |
 | Orders | `GET/POST /orders`, `GET/PATCH /orders/{id}`, `POST /orders/{id}/cancel`, `POST /orders/bulk` (max 1,000) | Create and manage orders | O A D K | POST, bulk |
-| Plan runs | `POST /plan-runs` (`{depot_id, date, vehicle_ids?, split_by_zone?}`), `GET /plan-runs/{id}` (trips, unassigned + reasons, stats), `POST /plan-runs/{id}/apply`, `POST /plan-runs/{id}/discard` | Plan a day, review, apply | O A D | POST, apply |
+| Plan runs | `POST /plan-runs` (`{depot_id, date, vehicle_ids?, split_by_zone?, multi_trip?: single\|allow\|force}`), `GET /plan-runs/{id}` (trips, unassigned + reasons, stats), `POST /plan-runs/{id}/apply`, `POST /plan-runs/{id}/discard` | Plan a day, review, apply | O A D | POST, apply |
 | Trips | `GET /trips?date=&depot_id=`, `GET /trips/{id}` (stops, geometry), `PATCH /trips/{id}` (driver/vehicle), `POST /trips/{id}/transition` (`{to}`) | Day's trips; load, start, close | O A D C V K(read) R(own) | transition |
 | Stops | `GET /stops/{id}`, `POST /stops/{id}/move` (`{trip_id, seq}`), `POST /stops/{id}/transition`, `POST /trips/{id}/resequence` | Manual changes during the day | O A D | yes |
 | Delivery (driver) | `POST /stops/{id}/arrive`, `/start-unloading`, `/deliver` (lines, payment, proofs), `/fail` (reason, next action), `/depart` | Driver actions when online (same commands as sync) | R | yes |
@@ -113,7 +119,7 @@ the phone; the phone writes to a local upload queue that PowerSync sends to our 
 |---|---|
 | `driver_profile` | the driver row, company name, language, cash limit |
 | `config` | effective statuses, transitions, failure reasons, payment types for the company |
-| `my_trips` | trips where `driver_id = me` and `trip_date` in [today - 1, today + 1] |
+| `my_trips` | trips where `driver_id = me` and `trip_date` in [today - 1, today + 1], all `trip_seq` |
 | `my_stops` | stops, stop_orders, orders, order_lines for those trips |
 | `my_outlets` | outlets on those stops (name, phone, location, hours, balance, credit limit, crates) |
 | `my_items` | items appearing in those order lines |

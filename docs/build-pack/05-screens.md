@@ -1,7 +1,7 @@
 # 05 - Screens
 
-Both apps ship in **English and Hindi** from day one (all strings in translation files; labels for config
-rows come from `label_en` / `label_hi`). Driver app defaults to Hindi. Numbers use Indian grouping
+Both apps ship in **English only** in v1 but are i18n-ready: every string is in translation files, config rows
+have `label_en` + `translations`, and layouts allow longer text (Hindi/Marathi later). Numbers use Indian grouping
 (₹1,25,000). Dates `11 Dec 2026`, times 24 h on web, 12 h with AM/PM on the driver app.
 
 Roles: **O** owner, **A** admin, **D** dispatcher, **C** accountant, **V** viewer, **R** driver.
@@ -28,19 +28,26 @@ loading, and an error state with a retry button and the request id.
 
 ### W3. Company & settings
 - **Elements:** name, GSTIN, state, timezone, logo; delivery rules (photo required?, OTP for high value
-  over ₹X?, allow credit?), custom fields per entity, statuses/failure reasons/payment types (shows defaults,
+  over ₹X?, allow credit?); **credit policy** (over limit: block / warn / needs approval by chosen roles;
+  collect old balance: off / optional / required); **address lookup** (open-source default, or Google with
+  the company's own API key, stored encrypted and never shown again); **WhatsApp provider** (adapter picker,
+  disabled until a provider is chosen); custom fields per entity, statuses/failure reasons/payment types (shows defaults,
   "Customise" creates a company override), WhatsApp templates on/off, API keys, webhooks, members & roles.
 - **Roles:** O A (members, keys: O A only).
 
 ### W4. Depots & zones
 - **Elements:** list + form; map pin for depot; earliest loading time, loading bays, minutes per bay,
-  shift start/end, plan buffer (default 20 min), lunch window; traffic profile picker (shows
-  "Estimated" or "Calibrated on <date>"); zones drawn on the map with traffic factor and parking minutes.
+  shift start/end, plan buffer (default 20 min), lunch window, **reload minutes between trips**, **multi-trip
+  mode** (single / allow / force); **working days** (weekday toggles) and **holiday calendar**; traffic profile
+  (shows "Estimated", or "Learned from N trips" with a heat-map of hour x zone factors and sample counts);
+  zones drawn on the map with traffic factor and parking minutes; **van access rules**: draw restricted
+  zones (no entry / avoid), pick vehicle classes, weekdays and time bands, note the source order.
 - **Empty:** "Add your first depot. Drag the pin to the gate the vans use."
 - **Roles:** O A (D read).
 
 ### W5. Vans, W6. Drivers
-- **Vans:** registration, model, capacity crates/kg, depot. **Drivers:** name, phone, depot, default van,
+- **Vans:** registration, model, vehicle class (2W/3W/LCV/MCV/HCV, used by access rules and learned traffic),
+  capacity crates/kg, depot. **Drivers:** name, phone, depot, default van,
   language, cash limit; "Send app invite" (WhatsApp/SMS link + OTP instructions); last seen, app version.
 - **Errors:** duplicate registration/phone shown inline.
 - **Roles:** O A D.
@@ -54,7 +61,7 @@ loading, and an error state with a retry button and the request id.
 - **Roles:** O A D (C read).
 
 ### W8. Items
-- **Elements:** SKU, name (EN/HI), HSN, GST rate, unit, units per crate, weight, price, MRP, returnable crate.
+- **Elements:** SKU, name, HSN, GST rate, unit, units per crate, weight, price, MRP, returnable crate.
 - **Roles:** O A D.
 
 ### W9. Import (outlets, items, orders, vans, drivers)
@@ -82,8 +89,12 @@ loading, and an error state with a retry button and the request id.
   its own colour; right: summary (vans used, km, drive time, last van back, average load) and
   **"Won't fit today"** list: unassigned orders grouped by reason (time, capacity, window, no location),
   with suggested fixes ("add 1 van", "move to tomorrow", "extend shift by 30 min").
-- **Settings drawer:** traffic profile (shows estimated/calibrated), plan buffer, loading start and bays
-  (pre-filled from depot), split by zone (auto-on above 600 stops), solve time limit.
+- **Settings drawer:** traffic profile (shows estimated/learned), plan buffer, loading start and bays
+  (pre-filled from depot), **multi-trip** (single / allow / force, default from depot; "allow" shows the
+  single-trip and multi-trip result side by side and picks the one with fewer vans or fewer unserved stops),
+  split by zone (auto-on above 600 stops), solve time limit.
+- **Map:** restricted zones active for the plan date drawn as hatched areas; a route crossing one during its
+  band is flagged. Second trips drawn dashed in the van's colour.
 - **Actions:** Plan (progress bar; zone runs shown separately), drag stop between routes (re-times the
   route instantly, warns on windows/capacity), lock a route, re-plan unlocked routes, compare with previous
   run, **Apply** (creates trips; sends drivers a push notification), print/share route sheets (PDF).
@@ -129,15 +140,16 @@ loading, and an error state with a retry button and the request id.
 
 ## Driver app (Expo + PowerSync, offline-first)
 
-Big buttons (min 48 px), Hindi first, works in sunlight (high contrast), one hand. Every screen shows a small
+Big buttons (min 48 px), English (i18n-ready), works in sunlight (high contrast), one hand. Every screen shows a small
 sync badge: green (synced), amber (n pending), red (needs attention).
 
 ### R1. OTP login
-- **Elements:** phone number, 6-digit OTP (auto-read SMS on Android), language switch.
+- **Elements:** phone number, 6-digit OTP (auto-read SMS on Android).
 - **Errors:** "This number is not registered. Ask your depot." Wrong OTP: 5 tries, then wait 10 min.
 
 ### R2. Today
-- **Elements:** trip card (van, stops count, crates, start time), Load checklist (crates by item group),
+- **Elements:** trip tabs when the driver has several trips today ("Trip 1 of 2"), trip card (van, stops
+  count, crates, start time), reload countdown between trips, Load checklist (crates by item group),
   Start trip button, then the stop list in order with status, window, ETA, and next stop highlighted.
 - **Actions:** Start loading, Loaded, Start trip; open stop; navigate (opens Google Maps with the outlet
   point); call depot.
@@ -168,12 +180,12 @@ sync badge: green (synced), amber (n pending), red (needs attention).
 - **Offline:** photos saved on the phone, uploaded later; shown as "waiting to upload".
 
 ### R7. Failed visit
-- **Elements:** reason list (from config, Hindi labels), photo if the reason requires it, note if required,
+- **Elements:** reason list (from config), photo if the reason requires it, note if required,
   next action (pre-selected from reason default): try again later today / tomorrow / return to depot.
 - **Actions:** Save -> next stop.
 
 ### R8. Cash summary
-- **Elements:** cash collected (by stop), UPI/cheque/credit totals, returns and crates, expected cash to hand
+- **Elements:** per trip and for the day: cash collected (by stop), UPI/cheque/credit totals, returns and crates, expected cash to hand
   over; **Submit to cashier** button at the depot.
 - **Errors:** cannot submit while stops are open (lists them).
 

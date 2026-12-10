@@ -57,6 +57,10 @@ all lines `delivered` -> order `delivered`; some delivered -> `partially_deliver
 
 ## Trip
 
+A van can do several trips a day (`trip_seq` 1, 2, ...). Trip *n+1* can only move to `loading` after trip
+*n* of the same van is `completed`; the planner leaves at least `depots.reload_minutes` between them, and
+the database rejects overlapping planned times for one van.
+
 ```mermaid
 stateDiagram-v2
   [*] --> planned
@@ -75,9 +79,10 @@ stateDiagram-v2
 | planned -> loading -> loaded | dispatcher or driver (depot screen / app) | orders -> loaded; `loaded_at` set |
 | loaded -> in_progress | driver | orders -> out_for_delivery; GPS tracking on; first stop -> en_route |
 | in_progress -> returning | system (all stops terminal) or driver | ETA to depot shown in live view |
-| returning -> completed | driver (geofence at depot or tap) | cash handover row opened with expected cash |
+| returning -> completed | driver (geofence at depot or tap) | cash handover for the day opened (or updated) with expected cash; per-trip cash and crate subtotals shown |
 | in_progress -> completed | dispatcher | open stops -> failed with reason `no_time` unless chosen otherwise |
-| completed -> closed | accountant, admin, system (handover settled) | trip locked for edits |
+| completed -> closed | accountant, admin, system (handover settled) | trip locked for edits; all of the driver's trips that day close together |
+| completed (trip n) -> next trip loading | driver, dispatcher | crates returned on trip n recorded; reload starts; next trip's ETAs recalculated from the actual return time |
 | planned -> cancelled | dispatcher, admin | its orders -> ready |
 
 ## Stop
@@ -135,6 +140,9 @@ A stop is blocked from credit if `balance + amount > credit_limit` unless a disp
 
 ## Cash handover
 
+One handover per driver per day covers all of that driver's trips; the End of day screen shows the
+breakdown per trip (cash, UPI, cheque, credit, crates out/in) so differences can be traced to a trip.
+
 ```mermaid
 stateDiagram-v2
   [*] --> open: trip completed
@@ -154,5 +162,5 @@ stateDiagram-v2
 ## Plan run
 
 `queued` -> `running` -> `done` (ready to review) -> `applied` | `discarded`; `running` -> `failed`.
-Applying is one transaction: creates trips + stops, moves orders to `planned`, writes events. A newer applied
+Applying is one transaction: creates trips (with `trip_seq` for 2nd trips) + stops, moves orders to `planned`, writes events. A newer applied
 run for the same depot/date replaces trips that have not started (`planned` status only).

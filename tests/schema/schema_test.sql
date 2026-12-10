@@ -1,0 +1,154 @@
+-- Schema tests for docs/build-pack/02-schema.sql.
+-- Run against a FRESH database after applying the schema, as a superuser/owner:
+--   psql -v ON_ERROR_STOP=1 -f docs/build-pack/02-schema.sql
+--   psql -v ON_ERROR_STOP=1 -f tests/schema/schema_test.sql
+-- Every check raises an exception on failure, so ON_ERROR_STOP makes psql exit non-zero.
+\set ON_ERROR_STOP 1
+
+INSERT INTO companies (id, code, name) VALUES
+  ('11111111-1111-1111-1111-111111111111', 'acme', 'Acme Distributors'),
+  ('22222222-2222-2222-2222-222222222222', 'beta', 'Beta Traders');
+
+-- ---------------------------------------------------------------- company A, as the app role
+SET ROLE raah_app;
+SELECT set_config('app.company_id', '11111111-1111-1111-1111-111111111111', false);
+
+INSERT INTO depots (company_id, code, name, location)
+VALUES ('11111111-1111-1111-1111-111111111111', 'HDP', 'Hadapsar', ST_GeogFromText('POINT(73.935 18.503)'));
+INSERT INTO outlets (company_id, name, location, depot_id)
+SELECT '11111111-1111-1111-1111-111111111111', 'Shree Ganesh Kirana', ST_GeogFromText('POINT(73.85 18.52)'), id FROM depots;
+INSERT INTO outlets (company_id, name, location)
+VALUES ('11111111-1111-1111-1111-111111111111', 'Om Sai Medical', ST_GeogFromText('POINT(73.86 18.51)'));
+INSERT INTO items (company_id, sku, name, price_paise, gst_rate)
+VALUES ('11111111-1111-1111-1111-111111111111', 'SKU1', 'Biscuits 100g', 1000, 18);
+INSERT INTO orders (company_id, outlet_id, depot_id, delivery_date, total_paise)
+SELECT '11111111-1111-1111-1111-111111111111', o.id, d.id, '2026-12-11', 125000
+FROM outlets o, depots d WHERE o.name LIKE 'Shree%';
+INSERT INTO order_lines (company_id, order_id, line_no, item_id, qty_ordered, unit_price_paise, line_total_paise)
+SELECT '11111111-1111-1111-1111-111111111111', o.id, 1, i.id, 10, 1000, 10000 FROM orders o, items i;
+INSERT INTO events (company_id, actor_type, entity_type, entity_id, event_type)
+SELECT company_id, 'system', 'order', id, 'order.created' FROM orders;
+INSERT INTO vehicles (company_id, registration_no, model, capacity_crates, capacity_kg, depot_id)
+SELECT '11111111-1111-1111-1111-111111111111', 'MH12AB1234', 'Tata Ace', 60, 750, id FROM depots;
+INSERT INTO restricted_zones (company_id, name, area, vehicle_classes, time_bands)
+VALUES ('11111111-1111-1111-1111-111111111111', 'Peth area morning no-entry',
+        ST_GeogFromText('MULTIPOLYGON(((73.85 18.51,73.86 18.51,73.86 18.52,73.85 18.52,73.85 18.51)))'),
+        '{mcv,hcv}', '[{"from":"08:00","to":"11:00"}]');
+INSERT INTO depot_holidays (company_id, depot_id, holiday_date, name)
+SELECT '11111111-1111-1111-1111-111111111111', id, '2026-11-08', 'Diwali' FROM depots;
+
+DO $$
+BEGIN
+  ASSERT (SELECT number FROM depots) = 'DEP-000001', 'depot number';
+  ASSERT (SELECT array_agg(number ORDER BY number) FROM outlets) = '{OUT-000001,OUT-000002}', 'outlet numbers';
+  ASSERT (SELECT number FROM orders) = 'ORD-000001', 'order number';
+  ASSERT (SELECT status FROM orders) = 'new', 'order default status';
+  ASSERT (SELECT number FROM restricted_zones) = 'RZN-000001', 'restricted zone number';
+  ASSERT (SELECT count(*) FROM outlets o, depots d WHERE ST_DWithin(o.location, d.location, 10000)) = 2, 'geo query';
+  ASSERT (SELECT count(*) FROM failure_reasons WHERE company_id IS NULL) = 14, 'global failure reasons visible';
+  ASSERT (SELECT translations->>'hi' FROM failure_reasons WHERE code = 'shop_closed') = 'दुकान बंद', 'translations jsonb';
+  ASSERT (SELECT working_days FROM depots) = '{1,2,3,4,5,6}', 'default working days';
+END $$;
+
+-- multi-trip: 2nd trip of the same van later in the day is fine, overlapping trips are not
+INSERT INTO trips (company_id, depot_id, vehicle_id, trip_date, trip_seq, planned_start, planned_end)
+SELECT '11111111-1111-1111-1111-111111111111', d.id, v.id, '2026-12-11', 1, '2026-12-11 08:30+05:30', '2026-12-11 13:30+05:30'
+FROM depots d, vehicles v;
+INSERT INTO trips (company_id, depot_id, vehicle_id, trip_date, trip_seq, planned_start, planned_end)
+SELECT '11111111-1111-1111-1111-111111111111', d.id, v.id, '2026-12-11', 2, '2026-12-11 14:00+05:30', '2026-12-11 18:40+05:30'
+FROM depots d, vehicles v;
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO trips (company_id, depot_id, vehicle_id, trip_date, trip_seq, planned_start, planned_end)
+    SELECT '11111111-1111-1111-1111-111111111111', d.id, v.id, '2026-12-11', 3, '2026-12-11 18:00+05:30', '2026-12-11 19:00+05:30'
+    FROM depots d, vehicles v;
+    RAISE EXCEPTION 'FAIL: overlapping trips for one van were allowed';
+  EXCEPTION WHEN exclusion_violation THEN NULL;
+  END;
+  ASSERT (SELECT count(*) FROM trips) = 2, 'two trips for one van';
+END $$;
+
+-- ---------------------------------------------------------------- company B sees nothing of A
+SELECT set_config('app.company_id', '22222222-2222-2222-2222-222222222222', false);
+DO $$
+BEGIN
+  ASSERT (SELECT count(*) FROM outlets) = 0, 'B sees A outlets';
+  ASSERT (SELECT count(*) FROM orders) = 0, 'B sees A orders';
+  ASSERT (SELECT count(*) FROM order_lines) = 0, 'B sees A order lines';
+  ASSERT (SELECT count(*) FROM events) = 0, 'B sees A events';
+  ASSERT (SELECT count(*) FROM trips) = 0, 'B sees A trips';
+  ASSERT (SELECT count(*) FROM restricted_zones) = 0, 'B sees A restricted zones';
+  ASSERT (SELECT count(*) FROM companies) = 1, 'B sees other companies';
+  ASSERT (SELECT count(*) FROM payment_types) = 5, 'B sees global payment types';
+END $$;
+INSERT INTO outlets (company_id, name) VALUES ('22222222-2222-2222-2222-222222222222', 'Beta Shop');
+DO $$
+BEGIN
+  ASSERT (SELECT number FROM outlets) = 'OUT-000001', 'numbering is per company';
+  -- writing a row for another company must fail
+  BEGIN
+    INSERT INTO outlets (company_id, name) VALUES ('11111111-1111-1111-1111-111111111111', 'Sneaky');
+    RAISE EXCEPTION 'FAIL: cross-tenant insert allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;   -- RLS violation
+  END;
+  -- moving own row to another company must fail
+  BEGIN
+    UPDATE outlets SET company_id = '11111111-1111-1111-1111-111111111111';
+    RAISE EXCEPTION 'FAIL: cross-tenant update allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  -- the app role cannot edit events
+  BEGIN
+    UPDATE events SET event_type = 'x';
+    RAISE EXCEPTION 'FAIL: app role updated events';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+END $$;
+
+-- ---------------------------------------------------------------- no tenant set: nothing visible
+SELECT set_config('app.company_id', '', false);
+DO $$
+BEGIN
+  ASSERT (SELECT count(*) FROM outlets) = 0, 'rows visible without tenant';
+  ASSERT (SELECT count(*) FROM companies) = 0, 'companies visible without tenant';
+END $$;
+
+-- ---------------------------------------------------------------- owner-level checks
+RESET ROLE;
+DO $$
+BEGIN
+  BEGIN
+    UPDATE events SET event_type = 'x';
+    RAISE EXCEPTION 'FAIL: events updated';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE '%append-only%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    DELETE FROM events;
+    RAISE EXCEPTION 'FAIL: events deleted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE '%append-only%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    INSERT INTO companies (code, name, gstin) VALUES ('zz', 'Z', 'BAD');
+    RAISE EXCEPTION 'FAIL: bad GSTIN accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO trips (company_id, depot_id, vehicle_id, trip_date, trip_seq)
+    SELECT company_id, depot_id, id, '2026-12-12', 7 FROM vehicles LIMIT 1;
+    RAISE EXCEPTION 'FAIL: trip_seq 7 accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
+
+UPDATE outlets SET name = name || '!' WHERE name = 'Om Sai Medical';
+DO $$
+BEGIN
+  ASSERT (SELECT updated_at > created_at FROM outlets WHERE name = 'Om Sai Medical!'), 'updated_at trigger';
+  ASSERT (SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'spatial_ref_sys' AND NOT rowsecurity) = 0,
+         'every public table has RLS enabled';
+END $$;
+
+SELECT 'schema tests passed' AS result;
