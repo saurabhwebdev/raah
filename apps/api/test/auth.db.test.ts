@@ -24,6 +24,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { spawnSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { createApi } from '../src/api';
 
@@ -117,6 +120,13 @@ beforeAll(async () => {
   await su.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
   await su.query(`CREATE DATABASE ${dbName} TEMPLATE ${template}`);
   await su.end();
+  // The template only holds the extensions (no app objects): apply the real migrations like the tenancy test.
+  const m = spawnSync('pnpm', ['--filter', '@raah/db', 'migrate', 'up'], {
+    cwd: join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'),
+    env: { ...process.env, DATABASE_URL: urlFor(dbName) },
+    encoding: 'utf8',
+  });
+  expect(m.status, 'migrations must apply').toBe(0);
   su = new pg.Client({ connectionString: urlFor(dbName) });
   await su.connect();
   await su.query(`DROP ROLE IF EXISTS ${loginRole}`);
@@ -146,6 +156,10 @@ beforeAll(async () => {
       body: JSON.stringify({ email, password: PASSWORD, name: email.split('@')[0] }),
     });
     expect(r.res.status, `sign-up ${email}`).toBe(200);
+    // Verified, like an invited member: Better Auth deliberately deletes the password account of an
+    // *unverified* user who then proves the email with an OTP (anti pre-hijack), which would break the
+    // password logins that follow the OTP tests.
+    await su.query(`UPDATE auth."user" SET "emailVerified" = true WHERE email = $1`, [email]);
     const uid = (await su.query(`SELECT id FROM auth."user" WHERE email=$1`, [email])).rows[0].id;
     for (const [company, role] of ms) {
       await su.query(`INSERT INTO memberships (company_id, user_id, role, active) VALUES ($1,$2,$3,$4)`, [

@@ -11,6 +11,21 @@ Base path `/api/v1`. JSON only. All ids are uuids; responses also include the re
 | Driver app | Better Auth phone-number OTP, bearer session token kept in secure storage | Company from the driver's membership |
 | Integrations | `Authorization: Bearer rk_live_...` or `rk_test_...` API key | Company of the key |
 
+### Web login and company selection (F-05)
+
+- Better Auth is mounted at `/api/auth/*` (`sign-up/email`, `sign-in/email`, `email-otp/send-verification-otp`,
+  `sign-in/email-otp`, `sign-out`). OTP sign-in only works for existing users; an OTP for an unverified
+  password user deletes that password (Better Auth anti pre-hijack), so members are verified when invited.
+- `GET /me` -> `{ user, memberships:[{company_id, company_name, role}], active_company_id }` (active memberships only).
+  `active_company_id` = `X-Company-Id`, else last used, else the only membership, else `null` (show the company picker).
+- `POST /session/company { company_id }` -> `{ active_company_id }`; remembers the choice as "last used"
+  (`auth."user"."lastCompanyId"`). 403 without an active membership there.
+- Every tenant route: no session -> 401 `unauthenticated`; `X-Company-Id` malformed, unknown or not one of the
+  user's active memberships -> 403 `forbidden` (same answer for all three); no header and no resolvable default -> 403;
+  role not allowed on the route -> 403. The role is read from `memberships` on every request, so demotion or
+  deactivation applies at once. The route then runs in `withTenant(company_id)` (RLS).
+- Cross-company lookups use `app.user_memberships(user_id)` (SECURITY DEFINER), called only with the session's user id.
+
 - API keys: shown once, stored as sha256, prefix visible (`rk_live_ab12`). Scopes: `orders:write`,
   `orders:read`, `outlets:write`, `outlets:read`, `trips:read`, `payments:read`, `webhooks:manage`.
 - **Test mode** (`rk_test_`): writes go to the same tables flagged `custom.test = true` and are excluded from

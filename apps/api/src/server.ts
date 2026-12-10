@@ -1,9 +1,29 @@
 import { createServer } from 'node:http';
 import { createApp } from './app';
+import { createApi } from './api';
 import { createProbes } from './probes';
 
 const port = Number(process.env.PORT ?? 3010);
+const health = createApp(createProbes());
+const env = process.env;
 
-createServer(createApp(createProbes())).listen(port, '127.0.0.1', () =>
-  console.log(`api listening on 127.0.0.1:${port}`),
-);
+// Auth + REST API need a raah_app login (APP_DATABASE_URL) and a secret; without them only /health is served.
+const api =
+  env.APP_DATABASE_URL && env.BETTER_AUTH_SECRET
+    ? createApi({
+        databaseUrl: env.APP_DATABASE_URL,
+        secret: env.BETTER_AUTH_SECRET,
+        baseUrl: env.API_BASE_URL ?? `http://127.0.0.1:${port}`,
+        // Mail goes behind a provider interface later (build pack 06); until then OTPs are only printed in dev.
+        sendEmailOtp: async ({ email, otp }) => {
+          if (env.NODE_ENV === 'production') throw new Error('no email provider configured');
+          console.log(`[dev] sign-in code for ${email}: ${otp}`);
+        },
+      })
+    : null;
+
+createServer((req, res) => {
+  const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+  const target = api && path.startsWith('/api/') ? api.handler : health;
+  void target(req, res);
+}).listen(port, '127.0.0.1', () => console.log(`api listening on 127.0.0.1:${port}`));

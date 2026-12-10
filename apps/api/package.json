@@ -11,7 +11,9 @@
     "test:smoke": "vitest run --config vitest.smoke.config.ts"
   },
   "dependencies": {
-    "pg": "^8.23.1"
+    "better-auth": "^1.7.30",
+    "pg": "^8.23.1",
+    "@raah/db": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",

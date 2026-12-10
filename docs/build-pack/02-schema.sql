@@ -109,7 +109,8 @@ CREATE TABLE auth."user" (
   "phoneNumber"         text UNIQUE,
   "phoneNumberVerified" boolean,
   "createdAt"           timestamptz NOT NULL DEFAULT now(),
-  "updatedAt"           timestamptz NOT NULL DEFAULT now()
+  "updatedAt"           timestamptz NOT NULL DEFAULT now(),
+  "lastCompanyId"       uuid REFERENCES companies(id) ON DELETE SET NULL  -- "last used" company (F-05); not a Better Auth field
 );
 CREATE TABLE auth.session (
   id          text PRIMARY KEY,
@@ -162,6 +163,20 @@ CREATE TABLE memberships (
   updated_at  timestamptz NOT NULL DEFAULT now(),
   UNIQUE (company_id, user_id)
 );
+
+-- Active memberships of one user across companies (the company picker, X-Company-Id check).
+-- SECURITY DEFINER because memberships is RLS-protected per company and a user's companies are, by
+-- definition, not known before login. Only the verified session's user id may be passed (F-05).
+CREATE FUNCTION app.user_memberships(p_user_id text)
+RETURNS TABLE (company_id uuid, company_name text, role text, depot_ids uuid[])
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT m.company_id, c.name, m.role, m.depot_ids
+    FROM public.memberships m JOIN public.companies c ON c.id = m.company_id
+   WHERE m.user_id = p_user_id AND m.active
+   ORDER BY c.name, m.company_id
+$$;
+REVOKE ALL ON FUNCTION app.user_memberships(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.user_memberships(text) TO raah_app;
 
 -- -----------------------------------------------------------------------------
 -- Configuration (company_id NULL = global default, seeded below)
