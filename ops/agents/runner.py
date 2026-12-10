@@ -33,6 +33,7 @@ STATE = OPS / "state.json"
 MAX_PARALLEL = int(os.environ.get("RAAH_MAX_PARALLEL", "3"))
 PHASE_TIMEOUT = int(os.environ.get("RAAH_PHASE_TIMEOUT_S", str(3 * 3600)))
 REVIEW_ROUNDS = 2
+MAX_FAILURES = 3
 CI_FIX_ROUNDS = 2
 POLL_S = 60
 DEV_ROLES = ["devops", "architect", "backend-dev", "web-dev", "mobile-dev", "optimisation-engineer", "integrations-dev"]
@@ -74,6 +75,24 @@ def load_env(path: Path) -> dict[str, str]:
 
 
 OFFICE = load_env(RAAH_HOME / ".claude" / "office.env")
+CODE_ROOT = Path(__file__).resolve().parents[2]      # the runner's own checkout of main (reviewed code)
+RUNNER_SETTINGS = OPS / "runner-settings.json"
+
+
+def write_runner_settings() -> Path:
+    """Settings passed to every agent with --settings: permissions + office hooks from main's .claude/settings.json.
+    Taken from the runner's checkout of main, not from the ticket branch, so an agent cannot grant itself
+    permissions by editing settings on its branch. (Project settings in un-trusted worktrees are partly ignored.)"""
+    src = json.loads((CODE_ROOT / ".claude" / "settings.json").read_text())
+    hook_cmd = str(CODE_ROOT / ".claude" / "hooks" / "office-hook.sh")
+    hooks = src.get("hooks", {})
+    for groups in hooks.values():
+        for g in groups:
+            for h in g.get("hooks", []):
+                if "office-hook.sh" in h.get("command", ""):
+                    h["command"] = hook_cmd
+    RUNNER_SETTINGS.write_text(json.dumps({"permissions": src.get("permissions", {}), "hooks": hooks}, indent=2))
+    return RUNNER_SETTINGS
 AGENT_ENV = load_env(OPS / "agents.env")
 
 
@@ -132,9 +151,31 @@ def load_state() -> dict:
         return {"tickets": {}}
 
 
-def save_state(st: dict) -> None:
-    with _lock:
-        STATE.write_text(json.dumps(st, indent=1))
+_state_lock = threading.Lock()
+
+
+def update_state(tid: str, **fields) -> dict:
+    """Atomic read-modify-write of one ticket's entry (several workers share state.json)."""
+    with _state_lock:
+        st = load_state()
+        entry = {**st["tickets"].get(tid, {}), **fields}
+        st["tickets"][tid] = entry
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, indent=1))
+        tmp.replace(STATE)
+        return entry
+
+
+def git_fetch() -> None:
+    """git fetch with retries: parallel workers (or a human) fetching at once can collide on ref locks."""
+    for attempt in range(5):
+        try:
+            sh(["git", "fetch", "-q", "origin"], cwd=RAAH_HOME, timeout=300)
+            return
+        except RuntimeError:
+            if attempt == 4:
+                raise
+            time.sleep(5 + attempt * 5)
 
 
 # ------------------------------------------------------------------ tickets
@@ -172,8 +213,15 @@ def ready_tickets(tickets: list[dict], busy: set[str], st: dict) -> list[dict]:
     for t in tickets:
         if t["state"] != "open" or t["id"] in busy or "blocked" in t["labels"]:
             continue
-        if st["tickets"].get(t["id"], {}).get("status") in ("blocked", "failed"):
+        entry = st["tickets"].get(t["id"], {})
+        if entry.get("status") == "blocked":
             continue
+        if entry.get("status") == "failed":   # infrastructure errors: retry up to 3 times, 10 min apart
+            if entry.get("failures", 0) >= MAX_FAILURES:
+                continue
+            ended = entry.get("ended", "")
+            if ended and time.time() - datetime.strptime(ended, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() < 600:
+                continue
         if all(d in closed for d in t["deps"]):
             out.append(t)
     return out
@@ -199,9 +247,11 @@ def run_agent(role: str, prompt: str, cwd: Path, t: dict, branch: str, phase: st
         wait_while_stopped(t["id"])
         log(f"{phase}: {role} starting", t["id"])
         office_event(role, f"{phase} {t['id']}", t["id"], branch)
-        cmd = ["claude", "-p", "--agent", role, "--permission-mode", "auto", "--output-format", "json", prompt]
+        cmd = ["claude", "-p", "--agent", role, "--permission-mode", "auto", "--settings", str(RUNNER_SETTINGS),
+               "--output-format", "json", prompt]
         try:
-            p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=PHASE_TIMEOUT)
+            p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=PHASE_TIMEOUT,
+                               stdin=subprocess.DEVNULL)
             raw, err = p.stdout, p.stderr
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{phase}: {role} timed out after {PHASE_TIMEOUT}s")
@@ -256,7 +306,7 @@ def slug(s: str) -> str:
 def setup_worktree(t: dict) -> tuple[Path, str]:
     branch = f"feat/{t['id']}-{slug(t['title'])}"
     wt = WORKTREES / t["id"]
-    sh(["git", "fetch", "-q", "origin"], cwd=RAAH_HOME)
+    git_fetch()
     if wt.exists():
         return wt, sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wt).strip()
     remote = sh(["git", "ls-remote", "--heads", "origin", branch], cwd=RAAH_HOME).strip()
@@ -273,6 +323,31 @@ def has_new_commits(wt: Path) -> bool:
 
 def push(wt: Path, branch: str) -> None:
     sh(["git", "push", "-q", "-u", "origin", branch], cwd=wt, timeout=300)
+
+
+def sync_with_main(t: dict, wt: Path, branch: str) -> None:
+    """Bring the ticket branch up to date by merging origin/main into it (no history rewrite, no force-push).
+    On conflicts the owning dev agent resolves them."""
+    git_fetch()
+    behind = sh(["git", "rev-list", "--count", "HEAD..origin/main"], cwd=wt).strip()
+    if behind == "0":
+        return
+    log(f"branch is {behind} commit(s) behind main: merging origin/main", t["id"])
+    env = {**os.environ, "GIT_EDITOR": "true"}
+    p = subprocess.run(["git", "merge", "--no-edit", "origin/main"], cwd=wt, capture_output=True, text=True, env=env)
+    if p.returncode == 0:
+        return
+    log("merge conflicts: handing to the dev agent", t["id"])
+    run_agent(t["owner"], preamble(t, t["owner"], branch, wt) + """
+Your job now: a merge of origin/main into this branch is in progress and has conflicts (see `git status`).
+Resolve every conflict keeping the intent of BOTH sides (main has other merged tickets and tools; do not drop them).
+Run the relevant checks (pnpm install, typecheck, lint, format:check, tests). Then `git add` the resolved files and finish
+the merge with `git -c core.editor=true commit --no-edit`. Do not rebase, do not push. End with "RESULT: done".""",
+              wt, t, branch, "merge-main")
+    if (wt / ".git").exists() and sh(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=wt, check=False).strip():
+        raise RuntimeError("merge with main still in progress after the dev agent's attempt")
+    if sh(["git", "diff", "--name-only", "--diff-filter=U"], cwd=wt, check=False).strip():
+        raise RuntimeError("unresolved merge conflicts remain")
 
 
 def find_pr(branch: str) -> dict | None:
@@ -338,9 +413,7 @@ def block(t: dict, reason: str) -> None:
 
 # ------------------------------------------------------------------ the ticket flow
 def work_ticket(t: dict) -> str:
-    st = load_state()
-    st["tickets"][t["id"]] = {"status": "in_progress", "started": now()}
-    save_state(st)
+    update_state(t["id"], status="in_progress", started=now())
     wt, branch = setup_worktree(t)
     log(f"worktree {wt} branch {branch} owner {t['owner']}", t["id"])
     try:
@@ -396,26 +469,36 @@ Review comments:
 End with "RESULT: done".""", wt, t, branch, f"fix-review{rnd}")
             push(wt, branch)
 
-        # 4. CI
-        for attempt in range(CI_FIX_ROUNDS + 1):
+        # 4. up to date with main + CI green + merge (retry if main moved meanwhile)
+        ci_fixes = 0
+        for _ in range(5):
+            sync_with_main(t, wt, branch)
             push(wt, branch)
             green, failures = wait_ci(pr["number"], t)
-            if green:
-                break
-            if attempt == CI_FIX_ROUNDS:
-                block(t, f"CI still failing after {CI_FIX_ROUNDS} fix attempts (PR #{pr['number']})")
-                return "blocked"
-            log(f"CI failed, fix attempt {attempt + 1}", t["id"])
-            run_agent(t["owner"], preamble(t, t["owner"], branch, wt) + f"""
+            if not green:
+                if ci_fixes >= CI_FIX_ROUNDS:
+                    block(t, f"CI still failing after {CI_FIX_ROUNDS} fix attempts (PR #{pr['number']})")
+                    return "blocked"
+                ci_fixes += 1
+                log(f"CI failed, fix attempt {ci_fixes}", t["id"])
+                run_agent(t["owner"], preamble(t, t["owner"], branch, wt) + f"""
 Your job now: CI failed on PR #{pr['number']}. Make it green without weakening tests or checks. Failures:
 {failures}
-Commit. End with "RESULT: done".""", wt, t, branch, f"fix-ci{attempt + 1}")
-
-        # 5. merge
-        wait_while_stopped(t["id"])
-        office_event("release-guardian", f"Merging PR #{pr['number']}", t["id"], branch, handoffTo="server")
-        gh_api(f"repos/{REPO}/pulls/{pr['number']}/merge", "PUT",
-               {"merge_method": "squash", "commit_title": f"{t['id']}: {t['title']} (#{pr['number']})"})
+Commit. End with "RESULT: done".""", wt, t, branch, f"fix-ci{ci_fixes}")
+                continue
+            # 5. merge
+            wait_while_stopped(t["id"])
+            office_event("release-guardian", f"Merging PR #{pr['number']}", t["id"], branch, handoffTo="server")
+            try:
+                gh_api(f"repos/{REPO}/pulls/{pr['number']}/merge", "PUT",
+                       {"merge_method": "squash", "commit_title": f"{t['id']}: {t['title']} (#{pr['number']})"})
+                break
+            except RuntimeError as e:
+                log(f"merge refused ({str(e)[:160]}); syncing with main and retrying", t["id"])
+                time.sleep(10)
+        else:
+            block(t, f"could not merge PR #{pr['number']} after several attempts")
+            return "blocked"
         try:
             gh_api(f"repos/{REPO}/issues/{t['number']}", "PATCH", {"state": "closed"})
         except Exception:
@@ -446,13 +529,14 @@ def worker(t: dict) -> None:
         result = "failed"
         log(f"FAILED: {e}", t["id"])
         office_event(t["owner"], f"Runner error on {t['id']}", t["id"], waiting=True)
-    st = load_state()
-    st["tickets"][t["id"]] = {**st["tickets"].get(t["id"], {}), "status": result, "ended": now()}
-    save_state(st)
+    entry = load_state()["tickets"].get(t["id"], {})
+    failures = entry.get("failures", 0) + (1 if result == "failed" else 0)
+    update_state(t["id"], status=result, ended=now(), failures=failures)
 
 
 def main() -> None:
     log(f"runner started (max {MAX_PARALLEL} tickets in parallel, repo {REPO})")
+    write_runner_settings()
     only = [x.strip().upper() for x in os.environ.get("RAAH_ONLY_TICKETS", "").split(",") if x.strip()]
     busy: dict[str, object] = {}
     with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
