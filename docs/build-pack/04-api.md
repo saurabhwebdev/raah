@@ -51,7 +51,7 @@ Roles: **O** owner, **A** admin, **D** dispatcher, **C** accountant (cash/paymen
 | Company | `GET /company` / `PATCH /company` | Read / update profile, GSTIN, timezone | all / O A | |
 | Members | `GET /members`, `POST /members/invite`, `PATCH /members/{id}`, `DELETE /members/{id}` | Manage users and roles | O A | |
 | Settings | `GET /settings`, `PUT /settings/{key}` | Company settings incl. custom field definitions | O A | |
-| Config | `GET /config/{statuses,transitions,failure-reasons,payment-types}`, `POST`/`PATCH` same | Read effective config (defaults + overrides), add overrides | all / O A | |
+| Config | `GET /config/{statuses,transitions,failure-reasons,payment-types}`, `POST`/`PATCH` same | Read effective config (defaults + overrides), add overrides | all / O A | Effective = global defaults minus those whose natural key (statuses entity+code; transitions entity+from+to; failure reasons / payment types: code) the company overrides, plus the company's rows; each item has `source` (`default`/`company`); `?entity=` filters statuses/transitions. `PATCH` edits only the company's own override (defaults and other companies' rows: 404). 422 `validation_failed` with `details.fields`; 409 `conflict` on a duplicate key; one `events` row per change. |
 | Depots | `GET/POST /depots`, `GET/PATCH /depots/{id}` | Depots incl. loading bays, shift, buffer | O A D(read) | |
 | Zones | `GET/POST /zones`, `PATCH /zones/{id}` | Zones, traffic factor, parking minutes | O A D | |
 | Restricted zones | `GET/POST /restricted-zones`, `PATCH/DELETE /restricted-zones/{id}` | Van access rules: polygon, no-entry/avoid, vehicle classes, weekdays, time bands | O A D | |
