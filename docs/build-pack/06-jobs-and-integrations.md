@@ -107,6 +107,17 @@ Interfaces live in `packages/domain/src/providers/` (`types.ts`). Console adapte
 console adapter exposes a fixed OTP (`fixedOtp`, default `123456`). Every adapter must pass the contract suites in
 `providers/contract/`.
 
+Provider rules:
+
+- **Callback authenticity.** `parseCallback` receives `rawBody` (exact bytes) plus headers. Real adapters verify the
+  BSP's HMAC signature over `rawBody` (constant-time) and return `null` when it fails; the contract suite takes an
+  optional `makeUnauthenticatedCallback` and asserts such a request is rejected. The console adapter accepts all (dev only).
+- **Console adapters are dev/test only.** Provider wiring must refuse them when `NODE_ENV=production`, and `fixedOtp`
+  is honoured only when the active `SmsProvider` is the console one (follow-up for the provider wiring/auth tickets).
+  They log recipients, bodies and variables to stdout; real adapters must not log bodies or variables (OTPs, signed links).
+- **Tenancy.** Interfaces carry no `company_id`; adapters are constructed per company (own keys and quotas), never shared.
+- **Validation.** Recipient format (E.164 / `+91`) is validated at the API boundary, not in adapters.
+
 ## Other integrations
 
 - **Maps:** MapLibre GL JS with OpenFreeMap tiles (style `https://tiles.openfreemap.org/styles/liberty`),

@@ -15,17 +15,26 @@ export interface MessageCallback {
 
 export interface CallbackRequest {
   headers: Record<string, string | undefined>;
+  /** Exact bytes received. BSP signatures (HMAC) are computed over these, so adapters verify against them. */
+  rawBody: string | Uint8Array;
+  /** Parsed form of rawBody (convenience only; never verify signatures against it). */
   body: unknown;
 }
 
 export interface MessagingProvider {
   /** Send a provider-neutral template. Rejects on empty template or recipient. */
   send(template: string, to: string, variables: Record<string, string>): Promise<SendResult>;
-  /** Parse a provider status callback; null if the request is not understood. */
+  /**
+   * Parse a provider status callback. Callbacks are unauthenticated internet requests: real adapters MUST verify
+   * authenticity (signature over `rawBody`, constant-time compare) and return null when verification fails.
+   * Also returns null if the request is not understood. The console adapter (dev only) accepts everything.
+   * Adapters are constructed per company: never share an instance, keys or quotas across tenants.
+   */
   parseCallback(req: CallbackRequest): MessageCallback | null;
 }
 
 export interface SmsProvider {
+  // Validating `to` (E.164 / +91) belongs at the API boundary, not in adapters.
   /** Send a plain SMS (driver OTP). Rejects on empty recipient or body. */
   send(to: string, body: string): Promise<{ id: string }>;
 }

@@ -54,6 +54,7 @@ export interface SentSms {
 
 export class ConsoleSmsProvider implements SmsProvider {
   private readonly records: SentSms[] = [];
+  /** DEV ONLY. Must never be honoured outside the console adapter, and the console adapters must not be selectable when NODE_ENV=production. */
   readonly fixedOtp: string;
   private readonly logger: Logger;
 

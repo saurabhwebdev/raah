@@ -1,8 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import type { MessagingProvider } from '../index';
+import type { CallbackRequest, MessagingProvider } from '../index';
 
 /** Every MessagingProvider adapter must pass this suite. */
-export function messagingProviderContract(name: string, make: () => MessagingProvider): void {
+export function messagingProviderContract(
+  name: string,
+  make: () => MessagingProvider,
+  opts: { makeUnauthenticatedCallback?: () => CallbackRequest } = {},
+): void {
   describe(`MessagingProvider contract: ${name}`, () => {
     it('send resolves with a non-empty message id and a status', async () => {
       const p = make();
@@ -27,7 +31,16 @@ export function messagingProviderContract(name: string, make: () => MessagingPro
 
     it('parseCallback returns null for a request it cannot understand', () => {
       const p = make();
-      expect(p.parseCallback({ headers: {}, body: 'not a callback' })).toBeNull();
+      expect(
+        p.parseCallback({ headers: {}, rawBody: '"not a callback"', body: 'not a callback' }),
+      ).toBeNull();
     });
+
+    if (opts.makeUnauthenticatedCallback) {
+      it('parseCallback rejects an unsigned or tampered request', () => {
+        const p = make();
+        expect(p.parseCallback(opts.makeUnauthenticatedCallback!())).toBeNull();
+      });
+    }
   });
 }

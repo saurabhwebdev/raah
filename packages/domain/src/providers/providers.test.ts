@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { ConsoleMessagingProvider, ConsoleSmsProvider } from './index';
-import type { Geocoder, TrafficSource } from './index';
+import type { Geocoder, MessagingProvider, TrafficSource } from './index';
 import { messagingProviderContract } from './contract/messaging.contract';
 import { smsProviderContract } from './contract/sms.contract';
 import { geocoderContract } from './contract/geocoder.contract';
@@ -10,6 +11,28 @@ const quiet = { log: () => {} };
 
 messagingProviderContract('console', () => new ConsoleMessagingProvider(quiet));
 smsProviderContract('console', () => new ConsoleSmsProvider({ logger: quiet }));
+
+// Reference signed-callback adapter: shows what real BSP adapters must do (verify HMAC over rawBody).
+const SECRET = 'test-secret';
+const sign = (raw: string) => createHmac('sha256', SECRET).update(raw).digest('hex');
+const signedFake = (): MessagingProvider => ({
+  send: (t, to) =>
+    t && to ? Promise.resolve({ id: randomUUID(), status: 'queued' }) : Promise.reject(new Error('bad')),
+  parseCallback: (req) => {
+    const raw = typeof req.rawBody === 'string' ? req.rawBody : Buffer.from(req.rawBody).toString('utf8');
+    const got = Buffer.from(req.headers['x-signature'] ?? '', 'hex');
+    const want = Buffer.from(sign(raw), 'hex');
+    if (got.length !== want.length || !timingSafeEqual(got, want)) return null;
+    const b = JSON.parse(raw) as { id: string; status: 'delivered' };
+    return { id: b.id, status: b.status, raw: b };
+  },
+});
+messagingProviderContract('signed reference fake', signedFake, {
+  makeUnauthenticatedCallback: () => {
+    const rawBody = JSON.stringify({ id: 'm1', status: 'delivered' });
+    return { headers: { 'x-signature': 'deadbeef' }, rawBody, body: JSON.parse(rawBody) };
+  },
+});
 
 // Reference fakes keep the Geocoder/TrafficSource contracts honest until real adapters exist.
 geocoderContract(
@@ -87,7 +110,7 @@ describe('ConsoleSmsProvider recording', () => {
 
 describe('ConsoleMessagingProvider.parseCallback', () => {
   const p = new ConsoleMessagingProvider(quiet);
-  const cb = (body: unknown) => p.parseCallback({ headers: {}, body });
+  const cb = (body: unknown) => p.parseCallback({ headers: {}, rawBody: JSON.stringify(body), body });
 
   it('parses a valid body into { id, status, raw }', () => {
     const body = { id: 'm1', status: 'delivered' };
