@@ -57,4 +57,13 @@ Application code gets database access only through `src/tenancy.ts`:
   `fn` changed the session role, or swallowed an error so that the COMMIT was really a ROLLBACK. `DISCARD ALL`
   runs before the connection returns to the pool. The `client` given to `fn` stops working once the transaction ends.
 
+Limits (RLS on a GUC cannot close these; do not treat the post-checks as a guarantee):
+
+- `fn` must never call `set_config('app.company_id', ...)`, `SET ROLE`, or transaction-control statements
+  (`COMMIT`/`ROLLBACK`/`BEGIN`). SQL injection inside `fn` could switch tenant mid-transaction; the pre-COMMIT check
+  only compares the final value. If `fn` commits itself, its work is already committed when `withTenant` throws.
+- The API's `DATABASE_URL` must be the `raah_login`-style role, never the migration owner. Do not create other
+  `pg` pools in app code.
+- `auth.*` is currently readable/writable by every tenant transaction (tracked in #49, blocks F-05).
+
 With no tenant set, tenant tables return 0 rows and writes fail on RLS.

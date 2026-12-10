@@ -422,6 +422,8 @@ describeL('every table', () => {
     expect(rows.filter((r) => r.owner === 'raah_app')).toEqual([]);
   });
 
+  // NOTE: only some tables are seeded, so {a:0,b:0} passes for the rest. This test depends on the exact-policy
+  // test below for structural coverage; do not delete that one.
   it('for every table with a company_id: A sees exactly its rows, B none of A, no tenant none', async () => {
     const { rows: tables } = await su.query<{ t: string }>(
       `SELECT c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -513,7 +515,7 @@ describeL('every table', () => {
 
   // Every table raah_app can touch, in every schema, must have RLS or be on this explicit allow-list of global
   // tables. A new table that misses RLS fails here instead of escaping the tenant-leak suite.
-  // TODO(follow-up issue: restrict raah_app on auth.* by giving Better Auth its own role or narrowing the grants):
+  // TODO(#49: restrict raah_app on auth.* by giving Better Auth its own role or narrowing the grants; blocks F-05 #6):
   // auth.* currently has full DML with no RLS, so any tenant transaction can read every user/session/account.
   const GLOBAL_NO_RLS = new Set([
     'auth.user',
