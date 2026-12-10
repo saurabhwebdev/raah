@@ -33,3 +33,6 @@ ops/agents/logs/
 ops/agents/state.json
 ops/agents/STOP
 ops/agents/runner-settings.json
+
+# Caddy snippets with password hashes, site-check baselines (not committed)
+ops/caddy/
