@@ -33,6 +33,7 @@ STATE = OPS / "state.json"
 MAX_PARALLEL = int(os.environ.get("RAAH_MAX_PARALLEL", "3"))
 PHASE_TIMEOUT = int(os.environ.get("RAAH_PHASE_TIMEOUT_S", str(3 * 3600)))
 REVIEW_ROUNDS = 2
+MAX_FAILURES = 3
 CI_FIX_ROUNDS = 2
 POLL_S = 60
 DEV_ROLES = ["devops", "architect", "backend-dev", "web-dev", "mobile-dev", "optimisation-engineer", "integrations-dev"]
@@ -132,9 +133,31 @@ def load_state() -> dict:
         return {"tickets": {}}
 
 
-def save_state(st: dict) -> None:
-    with _lock:
-        STATE.write_text(json.dumps(st, indent=1))
+_state_lock = threading.Lock()
+
+
+def update_state(tid: str, **fields) -> dict:
+    """Atomic read-modify-write of one ticket's entry (several workers share state.json)."""
+    with _state_lock:
+        st = load_state()
+        entry = {**st["tickets"].get(tid, {}), **fields}
+        st["tickets"][tid] = entry
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, indent=1))
+        tmp.replace(STATE)
+        return entry
+
+
+def git_fetch() -> None:
+    """git fetch with retries: parallel workers (or a human) fetching at once can collide on ref locks."""
+    for attempt in range(5):
+        try:
+            sh(["git", "fetch", "-q", "origin"], cwd=RAAH_HOME, timeout=300)
+            return
+        except RuntimeError:
+            if attempt == 4:
+                raise
+            time.sleep(5 + attempt * 5)
 
 
 # ------------------------------------------------------------------ tickets
@@ -172,8 +195,15 @@ def ready_tickets(tickets: list[dict], busy: set[str], st: dict) -> list[dict]:
     for t in tickets:
         if t["state"] != "open" or t["id"] in busy or "blocked" in t["labels"]:
             continue
-        if st["tickets"].get(t["id"], {}).get("status") in ("blocked", "failed"):
+        entry = st["tickets"].get(t["id"], {})
+        if entry.get("status") == "blocked":
             continue
+        if entry.get("status") == "failed":   # infrastructure errors: retry up to 3 times, 10 min apart
+            if entry.get("failures", 0) >= MAX_FAILURES:
+                continue
+            ended = entry.get("ended", "")
+            if ended and time.time() - datetime.strptime(ended, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() < 600:
+                continue
         if all(d in closed for d in t["deps"]):
             out.append(t)
     return out
@@ -256,7 +286,7 @@ def slug(s: str) -> str:
 def setup_worktree(t: dict) -> tuple[Path, str]:
     branch = f"feat/{t['id']}-{slug(t['title'])}"
     wt = WORKTREES / t["id"]
-    sh(["git", "fetch", "-q", "origin"], cwd=RAAH_HOME)
+    git_fetch()
     if wt.exists():
         return wt, sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wt).strip()
     remote = sh(["git", "ls-remote", "--heads", "origin", branch], cwd=RAAH_HOME).strip()
@@ -338,9 +368,7 @@ def block(t: dict, reason: str) -> None:
 
 # ------------------------------------------------------------------ the ticket flow
 def work_ticket(t: dict) -> str:
-    st = load_state()
-    st["tickets"][t["id"]] = {"status": "in_progress", "started": now()}
-    save_state(st)
+    update_state(t["id"], status="in_progress", started=now())
     wt, branch = setup_worktree(t)
     log(f"worktree {wt} branch {branch} owner {t['owner']}", t["id"])
     try:
@@ -446,9 +474,9 @@ def worker(t: dict) -> None:
         result = "failed"
         log(f"FAILED: {e}", t["id"])
         office_event(t["owner"], f"Runner error on {t['id']}", t["id"], waiting=True)
-    st = load_state()
-    st["tickets"][t["id"]] = {**st["tickets"].get(t["id"], {}), "status": result, "ended": now()}
-    save_state(st)
+    entry = load_state()["tickets"].get(t["id"], {})
+    failures = entry.get("failures", 0) + (1 if result == "failed" else 0)
+    update_state(t["id"], status=result, ended=now(), failures=failures)
 
 
 def main() -> None:
