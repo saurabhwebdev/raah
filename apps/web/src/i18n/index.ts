@@ -9,7 +9,5 @@ export function hasKey(key: string): boolean {
 export function t(key: string, params: Record<string, string | number> = {}): string {
   const m = hasKey(key) ? messages[key] : undefined;
   if (m === undefined) throw new Error(`Missing i18n key: ${key}`);
-  return m.replace(/\{(\w+)\}/g, (whole, name: string) =>
-    name in params ? String(params[name]) : whole,
-  );
+  return m.replace(/\{(\w+)\}/g, (whole, name: string) => (name in params ? String(params[name]) : whole));
 }

@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  formatDate,
-  formatDateTime,
-  formatInr,
-  formatNumber,
-  formatTime24,
-} from '../src/lib/format';
+import { formatDate, formatDateTime, formatInr, formatNumber, formatTime24 } from '../src/lib/format';
 
 describe('formatInr (paise bigint -> Indian grouping)', () => {
   it.each([
