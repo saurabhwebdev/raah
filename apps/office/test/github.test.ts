@@ -37,7 +37,7 @@ describe('github', () => {
           body: 'Closes #5',
         },
       ],
-      '/issues?state=open&per_page=100': [
+      '/issues?state=all&per_page=100': [
         { number: 5, title: 'F-04: Tenancy', html_url: 'i5', labels: [{ name: 'week-1' }], state: 'open' },
         { number: 6, title: 'F-05: Auth', html_url: 'i6', labels: [{ name: 'week-1' }], state: 'open' },
         {
@@ -49,8 +49,15 @@ describe('github', () => {
           body: '## Question\nq',
         },
         { number: 9, title: 'PR', html_url: 'pr', labels: [], state: 'open', pull_request: {} },
+        {
+          number: 2,
+          title: 'F-01: Repo',
+          html_url: 'i2',
+          labels: [{ name: 'week-1' }],
+          state: 'closed',
+          closed_at: '2026-12-10T16:08:00Z',
+        },
       ],
-      '/issues?state=closed&per_page=10&sort=updated': [],
     };
     const fake = (async (url: string) => {
       const path = url.replace('https://api.github.com/repos/o/r', '');
@@ -66,8 +73,11 @@ describe('github', () => {
     expect(s.ci.jobs).toHaveLength(1);
     expect(s.prs.map((p) => p.number)).toEqual([9]);
     expect(s.issues.open).toBe(3);
-    expect(s.issues.inReview.map((i) => i.number)).toEqual([5]);
-    expect(s.issues.backlog.map((i) => i.number)).toEqual([6]);
+    expect(s.tickets.map((t) => `${t.id}:${t.name}:${t.state}`)).toEqual([
+      'F-01:Repo:closed',
+      'F-04:Tenancy:open',
+      'F-05:Auth:open',
+    ]);
     expect(s.decisions.map((d) => d.number)).toEqual([7]);
   });
 });

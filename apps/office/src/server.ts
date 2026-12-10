@@ -6,11 +6,11 @@ import { timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromHook, type OfficeEvent } from './events.js';
-import { applyEvent, createState, tick, type OfficeState } from './state.js';
+import { applyEvent, createState, setTitles, tick, type OfficeState } from './state.js';
 import { DemoSimulator, DEMO_DECISION } from './demo.js';
 import { fetchGithub, loadToken } from './github.js';
 import { Store } from './db.js';
-import { AGENTS, ROOMS } from './roster.js';
+import { AGENTS, DEPTS } from './roster.js';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 
@@ -67,7 +67,7 @@ export async function buildApp(
   const snapshot = () => {
     const s = current();
     const github = demoOn ? { ...s.github, decisions: [DEMO_DECISION, ...s.github.decisions] } : s.github;
-    return JSON.stringify({ type: 'snapshot', rooms: ROOMS, roster: AGENTS, state: { ...s, github } });
+    return JSON.stringify({ type: 'snapshot', depts: DEPTS, roster: AGENTS, state: { ...s, github } });
   };
   const broadcast = () => {
     if (pending) return;
@@ -87,11 +87,24 @@ export async function buildApp(
   const sim = new DemoSimulator(ingest);
 
   // ---- GitHub polling (real data shown in both modes)
+  let titlesLoaded = false;
   const poll = async () => {
     if (!o.repo) return;
     const gh = await fetchGithub(o.repo, o.githubToken);
+    if (!titlesLoaded && gh.tickets.length) {
+      // First ticket titles: rebuild the live state from history so feed sentences carry titles too.
+      titlesLoaded = true;
+      const fresh = createState(false);
+      fresh.spend.budget = o.budget ?? null;
+      setTitles(fresh, gh.tickets);
+      for (const ev of await store.recent()) applyEvent(fresh, ev);
+      tick(fresh);
+      Object.assign(live, fresh);
+    }
     live.github = gh;
     demo.github = gh;
+    setTitles(live, gh.tickets);
+    setTitles(demo, gh.tickets);
     broadcast();
   };
   const ticker = setInterval(() => {

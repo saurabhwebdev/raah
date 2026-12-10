@@ -1,37 +1,44 @@
-# Agent Office
+# Agent Office: Raah HQ command centre
 
-A live pixel-art view of the Raah agent team: who is working on what, in which room, with CI, PRs, decisions
-waiting for Saurabh, and usage, all on one screen.
+One screen that answers, in five seconds: **does anything need me, is the build healthy, how far along are
+we, and what is each agent doing right now.**
 
-![Agent Office (demo mode)](screenshot.png)
+![Command centre, demo mode, 1920x1080](screenshot-demo-1920.png)
 
 ## What you see
 
-- **Top bar:** blinking LIVE light, CI status on `main`, tests/checks, open PRs and issues, today's usage
-  (list-price cost of the headless Claude runs, for scale; the Max plan is not billed per token), clock,
-  and the **Demo** toggle.
-- **Six rooms:** Product (whiteboard with the next stories), Engineering (kanban: backlog / in review / done),
-  QA lab (big CI lamp), Review room (the current PR on the table), Server room (racks), Your desk (Saurabh,
-  with the **decision bell** that rings when a `decision-needed` issue is open).
-- **21 agents** at their desks. Monitor colour = status: blue coding, green testing, yellow reviewing,
-  pink waiting on Saurabh, grey idle. Speech bubbles show the current action. Agents walk to the review room
-  when they open a PR and to the server room when merging.
-- **Click an agent:** role, current ticket and branch, test results, files touched, last 20 actions.
-  **Click the bell:** decisions with options and the recommendation, linked to GitHub. **Click the CI lamp:**
-  jobs and open PRs.
-- **Demo mode:** replays a scripted day so the office looks alive; clearly labelled DEMO; demo events are never
-  stored and never mix with real activity.
+- **Top:** Raah HQ, live indicator, Demo switch, clock (IST).
+- **Four KPI tiles:** **Needs you** (open `decision-needed` issues; red when above 0), **Build health** (CI on
+  `main`, with the time of the last run), **Progress** (week 1-2 tickets merged out of the plan, with a bar),
+  **Today** (tickets merged, test runs, agent runs, list-price usage).
+- **Flow board (main area):** ticket cards moving left to right through *Up next, Writing tests, Building,
+  In review, Checks, Merged today*. Each card: ticket id and title, the agents on it, time in the stage and a
+  short status ("Reviewer B asked for changes"). Cards animate between stages (off with reduced motion).
+- **The team (right):** 21 agents grouped by department (Product, Build, Quality, Release). Each has an
+  initials avatar, a status pill (Working, Testing, Reviewing, Waiting on you, Idle) and one plain-English
+  line ("Writing tests for F-03 Migrations"). Active agents come first; idle ones collapse into "+N idle".
+- **Needs your decision:** when a `decision-needed` issue is open, its question, options and recommendation
+  sit at the top of the team column with a button to answer it on GitHub.
+- **Activity:** the latest events as sentences ("Reviewer A approved PR #37 · F-02 Dev environment").
+- **Click** a card, an agent or the Needs-you tile for details: recent actions, files changed, test
+  results, links to the issue and PR.
+- **Demo mode** replays a scripted day, clearly labelled "Demo data"; demo events are never stored.
+
+One status colour set is used everywhere: blue working, violet testing, amber reviewing, red needs you,
+grey idle, green done. Pills always carry text, so nothing depends on colour alone.
+
+More screenshots: `screenshot-live-1440.png`, `screenshot-demo-1366.png`.
 
 ## How it works
 
 | Part | Where |
 |---|---|
-| Event server (Fastify, WebSocket, static UI) | `src/server.ts`, run as the `office` service in `docker-compose.yml` (127.0.0.1:4300) |
+| Event server (Fastify, WebSocket, static UI) | `src/server.ts`; plain-English translation and stage mapping in `src/humanize.ts`, run as the `office` service in `docker-compose.yml` (127.0.0.1:4300) |
 | Hook events from Claude Code agents | `.claude/hooks/office-hook.sh`, wired in `.claude/settings.json` (SessionStart, UserPromptSubmit, Pre/PostToolUse, PostToolUseFailure, SubagentStart/Stop, Stop, Notification, SessionEnd). 1 s timeout, always exits 0. |
 | Phase events from the agent runner | `ops/agents/runner.py` posts to `/ingest` |
 | GitHub data | polled every 45 s with the server's `gh` login (hosts.yml mounted read-only; the token is not in the repo or image) |
 | Storage | `office` schema in the raah Postgres (`migrations/`), events kept 30 days. Hook events store tool, file path and command only, never file contents. |
-| UI | `public/` (Canvas 2D, all pixel art drawn in code; Press Start 2P font from Google Fonts) |
+| UI | `public/` (plain HTML/CSS/JS, no build step; Inter variable font self-hosted in `public/fonts`, SIL OFL) |
 
 ## Open it
 

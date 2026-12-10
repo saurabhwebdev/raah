@@ -1,5 +1,9 @@
 import { ROLE_SET } from './roster.js';
 
+/** Stages of a ticket on the flow board, left to right. */
+export const STAGES = ['next', 'tests', 'building', 'review', 'checks', 'merged', 'blocked'] as const;
+export type Stage = (typeof STAGES)[number];
+
 export interface OfficeEvent {
   ts: string; // ISO time
   role: string; // agent role from the roster
@@ -112,11 +116,10 @@ export function fromHook(
     const r = rd as Record<string, unknown>;
     if (typeof r.cost_usd === 'number') data.cost_usd = r.cost_usd;
     if (r.waiting === true) data.waiting = true;
-    if (
-      typeof r.handoffTo === 'string' &&
-      ['product', 'engineering', 'qa', 'review', 'server', 'desk'].includes(r.handoffTo)
-    )
-      data.handoffTo = r.handoffTo;
+    if (typeof r.stage === 'string' && STAGES.includes(r.stage as Stage)) data.stage = r.stage;
+    if (typeof r.phase === 'string' && /^[a-z-]+\d*$/.test(r.phase)) data.phase = r.phase;
+    if (typeof r.pr === 'number') data.pr = r.pr;
+    if (r.verdict === 'approve' || r.verdict === 'changes') data.verdict = r.verdict;
   }
   return {
     ts: now.toISOString(),

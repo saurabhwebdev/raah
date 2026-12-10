@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { emptyGithub, type DecisionInfo, type GithubState, type IssueInfo } from './state.js';
+import { emptyGithub, type DecisionInfo, type GithubState, type TicketIssue } from './state.js';
 
 /** Token from GH_TOKEN, or read from the gh CLI's hosts.yml (mounted read-only). Never logged or stored. */
 export function loadToken(env = process.env): string | undefined {
@@ -93,11 +93,10 @@ export async function fetchGithub(
     return r.json();
   };
   try {
-    const [runs, pulls, open, closed] = await Promise.all([
+    const [runs, pulls, all] = await Promise.all([
       get('/actions/runs?branch=main&per_page=5'),
       get('/pulls?state=open&per_page=30'),
-      get('/issues?state=open&per_page=100'),
-      get('/issues?state=closed&per_page=10&sort=updated'),
+      get('/issues?state=all&per_page=100'),
     ]);
     const ciRun =
       (runs.workflow_runs as GhRun[]).find((r) => r.name === 'CI') ?? (runs.workflow_runs as GhRun[])[0];
@@ -121,32 +120,36 @@ export async function fetchGithub(
       title: p.title,
       branch: p.head?.ref ?? '',
       url: p.html_url,
-      checks: '',
       draft: !!p.draft,
     }));
-    const reviewing = new Set<number>();
-    for (const p of pulls as GhPull[])
-      for (const m of String(p.body ?? '').matchAll(/(?:closes|fixes)\s+#(\d+)/gi)) reviewing.add(+m[1]);
-    const issues = (open as GhIssue[]).filter((i) => !i.pull_request);
-    const info = (i: GhIssue): IssueInfo => ({
-      number: i.number,
-      title: i.title,
-      url: i.html_url,
-      labels: i.labels.map((l) => l.name),
-      state: i.state,
-    });
-    st.issues.open = issues.length;
-    st.decisions = issues
-      .filter((i) => i.labels.some((l) => l.name === 'decision-needed'))
-      .map(parseDecision);
-    const work = issues.filter((i) => i.labels.some((l) => /^week-\d/.test(l.name)));
-    st.issues.inReview = work.filter((i) => reviewing.has(i.number)).map(info);
-    const byTicket = (a: IssueInfo, b: IssueInfo) => a.title.localeCompare(b.title, 'en', { numeric: true });
-    st.issues.backlog = work
-      .filter((i) => !reviewing.has(i.number))
-      .map(info)
-      .sort(byTicket);
-    st.issues.closedRecent = (closed as GhIssue[]).filter((i) => !i.pull_request).map(info);
+    const issues = (all as GhIssue[]).filter((i) => !i.pull_request);
+    const open = issues.filter((i) => i.state === 'open');
+    st.issues.open = open.length;
+    st.decisions = open.filter((i) => i.labels.some((l) => l.name === 'decision-needed')).map(parseDecision);
+    st.tickets = issues
+      .map((i): TicketIssue | null => {
+        const m = i.title.match(/^([FM]-\d{2}):\s*(.+)$/);
+        const week = i.labels.map((l) => l.name).find((n) => /^week-\d/.test(n));
+        if (!m || !week) return null;
+        return {
+          id: m[1],
+          name: m[2].replace(/`/g, '').trim(),
+          week,
+          number: i.number,
+          title: i.title,
+          url: i.html_url,
+          labels: i.labels.map((l) => l.name),
+          state: i.state,
+          closedAt: i.closed_at ?? null,
+        };
+      })
+      .filter((t): t is TicketIssue => t !== null)
+      .sort(
+        (a, b) =>
+          a.week.localeCompare(b.week) ||
+          (a.id[0] === b.id[0] ? 0 : a.id[0] === 'F' ? -1 : 1) ||
+          a.id.localeCompare(b.id, 'en', { numeric: true }),
+      );
     st.ok = true;
     st.fetchedAt = new Date().toISOString();
   } catch (e) {
