@@ -75,6 +75,24 @@ def load_env(path: Path) -> dict[str, str]:
 
 
 OFFICE = load_env(RAAH_HOME / ".claude" / "office.env")
+CODE_ROOT = Path(__file__).resolve().parents[2]      # the runner's own checkout of main (reviewed code)
+RUNNER_SETTINGS = OPS / "runner-settings.json"
+
+
+def write_runner_settings() -> Path:
+    """Settings passed to every agent with --settings: permissions + office hooks from main's .claude/settings.json.
+    Taken from the runner's checkout of main, not from the ticket branch, so an agent cannot grant itself
+    permissions by editing settings on its branch. (Project settings in un-trusted worktrees are partly ignored.)"""
+    src = json.loads((CODE_ROOT / ".claude" / "settings.json").read_text())
+    hook_cmd = str(CODE_ROOT / ".claude" / "hooks" / "office-hook.sh")
+    hooks = src.get("hooks", {})
+    for groups in hooks.values():
+        for g in groups:
+            for h in g.get("hooks", []):
+                if "office-hook.sh" in h.get("command", ""):
+                    h["command"] = hook_cmd
+    RUNNER_SETTINGS.write_text(json.dumps({"permissions": src.get("permissions", {}), "hooks": hooks}, indent=2))
+    return RUNNER_SETTINGS
 AGENT_ENV = load_env(OPS / "agents.env")
 
 
@@ -229,9 +247,11 @@ def run_agent(role: str, prompt: str, cwd: Path, t: dict, branch: str, phase: st
         wait_while_stopped(t["id"])
         log(f"{phase}: {role} starting", t["id"])
         office_event(role, f"{phase} {t['id']}", t["id"], branch)
-        cmd = ["claude", "-p", "--agent", role, "--permission-mode", "auto", "--output-format", "json", prompt]
+        cmd = ["claude", "-p", "--agent", role, "--permission-mode", "auto", "--settings", str(RUNNER_SETTINGS),
+               "--output-format", "json", prompt]
         try:
-            p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=PHASE_TIMEOUT)
+            p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=PHASE_TIMEOUT,
+                               stdin=subprocess.DEVNULL)
             raw, err = p.stdout, p.stderr
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{phase}: {role} timed out after {PHASE_TIMEOUT}s")
@@ -516,6 +536,7 @@ def worker(t: dict) -> None:
 
 def main() -> None:
     log(f"runner started (max {MAX_PARALLEL} tickets in parallel, repo {REPO})")
+    write_runner_settings()
     only = [x.strip().upper() for x in os.environ.get("RAAH_ONLY_TICKETS", "").split(",") if x.strip()]
     busy: dict[str, object] = {}
     with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:

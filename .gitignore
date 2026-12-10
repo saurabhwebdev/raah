@@ -32,3 +32,4 @@ ops/agents/agents.env
 ops/agents/logs/
 ops/agents/state.json
 ops/agents/STOP
+ops/agents/runner-settings.json
