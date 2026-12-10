@@ -2,12 +2,16 @@
 -- F-06: driver phone-OTP login. Better Auth runs as raah_auth, which cannot see tenant tables (RLS, F-04b), so the
 -- two things it needs from `drivers` are narrow SECURITY DEFINER functions (same pattern as app.user_memberships).
 
--- Digits-only form used to compare numbers. A bare 10-digit Indian number (how distributors usually type it) is
--- treated as +91; login requests are always E.164, so both spellings of the same number match.
+-- Digits-only form used to compare numbers. A bare 10-digit number WITHOUT a leading '+' (how distributors type
+-- Indian numbers) is treated as +91. A '+' number is already international and is never rewritten, so +6591234567
+-- (Singapore) cannot match an Indian driver's 6591234567.
 CREATE FUNCTION app.phone_digits(p text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
-  SELECT CASE WHEN length(regexp_replace(p, '\D', '', 'g')) = 10 THEN '91' ELSE '' END || regexp_replace(p, '\D', '', 'g')
+  SELECT CASE WHEN p !~ '^\s*\+' AND length(regexp_replace(p, '\D', '', 'g')) = 10 THEN '91' ELSE '' END
+         || regexp_replace(p, '\D', '', 'g')
 $$;
+
+CREATE INDEX drivers_phone_digits_idx ON public.drivers (app.phone_digits(phone)) WHERE active;
 
 -- Can this number log in? True only when an ACTIVE driver has it. Returns nothing else (no enumeration of data).
 CREATE FUNCTION app.driver_phone_allowed(p_phone text) RETURNS boolean

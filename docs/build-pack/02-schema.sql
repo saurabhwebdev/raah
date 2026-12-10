@@ -1155,11 +1155,22 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA auth TO raah_auth;
 -- F-06: driver phone-OTP login. Better Auth runs as raah_auth, which cannot see tenant tables (RLS, F-04b), so the
 -- two things it needs from `drivers` are narrow SECURITY DEFINER functions (same pattern as app.user_memberships).
 
+-- Digits-only form used to compare numbers. A bare 10-digit number WITHOUT a leading '+' (how distributors type
+-- Indian numbers) is treated as +91. A '+' number is already international and is never rewritten, so +6591234567
+-- (Singapore) cannot match an Indian driver's 6591234567.
+CREATE FUNCTION app.phone_digits(p text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
+  SELECT CASE WHEN p !~ '^\s*\+' AND length(regexp_replace(p, '\D', '', 'g')) = 10 THEN '91' ELSE '' END
+         || regexp_replace(p, '\D', '', 'g')
+$$;
+
+CREATE INDEX drivers_phone_digits_idx ON public.drivers (app.phone_digits(phone)) WHERE active;
+
 -- Can this number log in? True only when an ACTIVE driver has it. Returns nothing else (no enumeration of data).
 CREATE FUNCTION app.driver_phone_allowed(p_phone text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
   SELECT EXISTS (SELECT 1 FROM public.drivers d
-                  WHERE d.active AND ltrim(d.phone, '+') = ltrim(p_phone, '+'))
+                  WHERE d.active AND app.phone_digits(d.phone) = app.phone_digits(p_phone))
 $$;
 
 -- After a verified OTP: link every active driver row with that number to the user, make sure the user has an
@@ -1170,7 +1181,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 DECLARE r record; n integer := 0;
 BEGIN
   FOR r IN SELECT d.id, d.company_id, d.name, d.user_id FROM public.drivers d
-            WHERE d.active AND ltrim(d.phone, '+') = ltrim(p_phone, '+')
+            WHERE d.active AND app.phone_digits(d.phone) = app.phone_digits(p_phone)
               AND (d.user_id IS NULL OR d.user_id = p_user_id)
             ORDER BY d.company_id, d.id FOR UPDATE
   LOOP

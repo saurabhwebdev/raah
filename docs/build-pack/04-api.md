@@ -44,7 +44,11 @@ Base path `/api/v1`. JSON only. All ids are uuids; responses also include the re
   must move to the database.
 - Drivers sign in by OTP only: the other phone-number endpoints (`sign-in/phone-number`, `request-password-reset`,
   `reset-password`) and `verify` with `updatePhoneNumber` are refused. `drivers.phone` may be stored as 10 digits;
-  it matches the E.164 login number as `+91` + 10 digits (`app.phone_digits`).
+  it matches the E.164 login number as `+91` + 10 digits (`app.phone_digits`, which only adds `91` to numbers with no
+  leading `+`). v1 is India-only: the API accepts one canonical spelling, `+91[6-9]` + 9 digits, and refuses anything
+  else before Better Auth sees it, so a foreign number cannot alias an Indian driver. `verify` only counts guesses
+  while a code is pending for the number. Accepted: a known driver number gets a different error from an unknown one
+  (the ticket requires rejecting unknown numbers).
 
 - API keys: shown once, stored as sha256, prefix visible (`rk_live_ab12`). Scopes: `orders:write`,
   `orders:read`, `outlets:write`, `outlets:read`, `trips:read`, `payments:read`, `webhooks:manage`.

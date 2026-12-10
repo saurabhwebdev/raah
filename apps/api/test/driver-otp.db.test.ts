@@ -59,6 +59,8 @@ const PHONE_B = '+919800000002'; // company B
 const PHONE_INACTIVE = '+919800000003'; // company A, active = false
 const PHONE_LOCK = '+919800000007'; // company A, number-lockout test
 const PHONE_TEN = '+919800000008'; // stored as 10 digits (9800000008)
+const PHONE_CLEAR = '+919800000009'; // success-clears-counter test
+const PHONE_NOSEND = '+919800000010'; // verify-without-send test
 const PHONE_UNKNOWN = '+919899999999';
 
 let su: pg.Client;
@@ -152,6 +154,9 @@ beforeAll(async () => {
     [COMPANY_B, DEPOT_B, 'DRV-1', 'Ganesh Shinde', PHONE_B, true],
     [COMPANY_A, DEPOT_A, 'DRV-6', 'Lock Driver', PHONE_LOCK, true],
     [COMPANY_A, DEPOT_A, 'DRV-7', 'Ten Digit Driver', '9800000008', true],
+    [COMPANY_A, DEPOT_A, 'DRV-8', 'Clear Driver', PHONE_CLEAR, true],
+    [COMPANY_A, DEPOT_A, 'DRV-9', 'NoSend Driver', PHONE_NOSEND, true],
+    [COMPANY_A, DEPOT_A, 'DRV-10', 'Six Driver', '6591234567', true], // +65 9123 4567 (Singapore) must not alias it
   ];
   for (const [co, depot, number, name, phone, active] of drivers) {
     await su.query(
@@ -325,6 +330,35 @@ describe('F-06 driver phone OTP', () => {
   it('a driver stored with a 10-digit number can log in with the E.164 form', async () => {
     const token = await loginDriver(PHONE_TEN);
     expect((await get('/api/v1/me', token)).res.status).toBe(200);
+  });
+
+  it('refuses a foreign number that looks like a 10-digit Indian one: no SMS, no user, no link', async () => {
+    // +91 6591234567 is stored; +6591234567 is a Singapore number and must never alias it.
+    const before = sms.length;
+    const users = (await su.query(`SELECT count(*)::int AS n FROM auth."user"`)).rows[0].n;
+    for (const foreign of ['+9800000008', '+6591234567', '+919800000008 ', '919800000008']) {
+      expect((await sendOtp(foreign)).res.status, foreign).toBeGreaterThanOrEqual(400);
+      expect((await verify(foreign, '123456')).res.status, foreign).toBeGreaterThanOrEqual(400);
+    }
+    expect(sms.length).toBe(before);
+    expect((await su.query(`SELECT count(*)::int AS n FROM auth."user"`)).rows[0].n).toBe(users);
+  });
+
+  it('a successful verify clears the wrong-code counter', async () => {
+    await sendOtp(PHONE_CLEAR);
+    const good = lastCode(PHONE_CLEAR);
+    const bad = good === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 4; i++) await verify(PHONE_CLEAR, bad);
+    expect((await verify(PHONE_CLEAR, good)).res.status).toBe(200);
+    await sendOtp(PHONE_CLEAR);
+    for (let i = 0; i < 4; i++) await verify(PHONE_CLEAR, bad);
+    const again = await sendOtp(PHONE_CLEAR);
+    expect(again.res.status).toBe(200); // 4 wrong after the reset: not locked
+  });
+
+  it('verify with no code pending is refused and does not count towards the lock', async () => {
+    for (let i = 0; i < 8; i++) expect((await verify(PHONE_NOSEND, '123456')).res.status).toBe(400);
+    expect((await sendOtp(PHONE_NOSEND)).res.status).toBe(200);
   });
 
   it('rate limits OTP sends per number (429 after 5 in a minute, no further SMS)', async () => {

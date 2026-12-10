@@ -24,7 +24,9 @@ export interface ApiOptions {
 }
 
 // Driver OTP policy (F-06). Numbers only: no sign-up through OTP, 5 wrong codes lock, sends are rate limited.
-const E164 = /^\+[0-9]{10,13}$/;
+// v1 is India-only: one canonical spelling (+91 and a 10-digit mobile starting 6-9) is accepted, anything else is
+// refused before Better Auth sees it, so a foreign number can never alias an Indian driver's number.
+const E164 = /^\+91[6-9][0-9]{9}$/;
 const OTP_ATTEMPTS = 5;
 const OTP_TTL_SECONDS = 300;
 const SEND_LIMITS = [
@@ -165,7 +167,15 @@ export function createApi(opts: ApiOptions): {
         if (lockedUntil(phone) > Date.now()) {
           throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many wrong codes, try again later' });
         }
-        if (ctx.path === '/phone-number/verify') countAttempt(phone);
+        if (ctx.path === '/phone-number/verify') {
+          // Only count guesses while a code is pending for this number, so a stranger cannot lock a driver out
+          // by calling verify when no code was requested.
+          const log = sends.get(phone) ?? [];
+          if (!log.some((t) => Date.now() - t < OTP_TTL_SECONDS * 1000)) {
+            throw new APIError('BAD_REQUEST', { message: 'Invalid code' });
+          }
+          countAttempt(phone);
+        }
         if (ctx.path === '/phone-number/send-otp' && !allowSend(phone)) {
           throw new APIError('TOO_MANY_REQUESTS', { message: 'Too many codes requested, try again later' });
         }
