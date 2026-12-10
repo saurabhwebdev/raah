@@ -1,0 +1,19 @@
+{
+  "app.name": "Raah",
+  "common.retry": "Retry",
+  "common.loading": "Loading…",
+  "common.sign_out": "Sign out",
+  "empty.default_title": "Nothing here yet",
+  "empty.default_body": "Add your first item to get started.",
+  "error.default_title": "Something went wrong",
+  "error.default_body": "We could not load this. Please try again.",
+  "error.request_id": "Request ID: {id}",
+  "nav.label": "Main navigation",
+  "nav.dashboard": "Dashboard",
+  "nav.plan_today": "Plan today",
+  "nav.orders": "Orders",
+  "nav.routes": "Routes",
+  "nav.live": "Live map",
+  "nav.cash": "Cash & reconciliation",
+  "nav.settings": "Settings"
+}
